@@ -192,7 +192,7 @@ internal class CameraProbe(private val context: Context, private val aliases: Ca
                     field("whiteLevel", c[C.SENSOR_INFO_WHITE_LEVEL])
                     field("blackPatternPresent", c[C.SENSOR_BLACK_LEVEL_PATTERN] != null)
                     field("filterArray", c[C.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT])
-                    field("shadingMapSize", c[C.LENS_INFO_SHADING_MAP_SIZE]?.toString())
+                    field("shadingMapKey", results?.contains(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP))
                     field("noiseProfileKey", results?.contains(CaptureResult.SENSOR_NOISE_PROFILE))
                     field("dynamicBlackKey", results?.contains(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL))
                     field("dynamicWhiteKey", results?.contains(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL))

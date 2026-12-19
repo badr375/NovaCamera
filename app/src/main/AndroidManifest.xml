@@ -4,7 +4,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <application android:label="NovaCamera" android:icon="@drawable/ic_nova"
-        android:allowBackup="false" android:theme="@style/Theme.Nova" android:supportsRtl="true">
+        android:dataExtractionRules="@xml/data_extraction_rules" android:allowBackup="false" android:theme="@style/Theme.Nova" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

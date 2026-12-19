@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReportTest {
+    @Test fun sessionAbsenceDiffersFromMissingEvidence() {
+        assertEquals(false, sessionAnswer(false, false) { error("must not query") })
+        assertNull(sessionAnswer(true, false) { true })
+        assertNull(sessionAnswer(null, true) { true })
+        assertNull(sessionAnswer(true, true) { error("OEM failure") })
+        assertEquals(true, sessionAnswer(true, true) { true })
+    }
+
+    @Test fun failedMetadataDoesNotEraseTheNextRead() {
+        val keys = KeyReads()
+        assertNull(keys.read<Int>("a") { throw AssertionError("private") })
+        assertNull(keys.read<Int>("b") { throw NoSuchFieldError() })
+        assertNull(keys.read<Int>("c") { error("private") })
+        assertEquals(3, keys.read("good") { 3 })
+        assertEquals(setOf("a","b","c"), keys.failures)
+    }
     @Test fun unknownIsNeverAbsence() {
         assertEquals(Availability.UNVERIFIED, classify(null, true))
         assertEquals(Availability.NATIVE, classify(true))

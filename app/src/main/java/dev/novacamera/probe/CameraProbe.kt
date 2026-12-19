@@ -20,7 +20,23 @@ internal inline fun <T> attempt(block: () -> T): T? = try { block() } catch (_: 
 // CameraCharacteristics asserts when the HAL omits mandatory request/result key arrays.
 private inline fun <T> metadata(block: () -> T): T? = try {
     attempt(block)
-} catch (_: AssertionError) { null }
+} catch (_: AssertionError) { null } catch (_: LinkageError) { null }
+
+internal class KeyReads {
+    val failures = linkedSetOf<String>()
+
+    fun <T> read(name: String, getter: () -> T?): T? = try {
+        getter()
+    } catch (e: Throwable) {
+        if (e !is Exception && e !is AssertionError && e !is LinkageError) throw e
+        failures.add(name)
+        null // Never export vendor error text.
+    }
+}
+
+private class SafeCharacteristics(private val source: C, private val reads: KeyReads) {
+    operator fun <T> get(key: C.Key<T>): T? = reads.read(key.name) { source[key] }
+}
 
 internal fun JSONObject.field(name: String, value: Any?) {
     put(name, when (value) {
@@ -38,6 +54,7 @@ internal fun formatName(format: Int) = when (format) {
     F.RAW_PRIVATE -> "RAW_PRIVATE"
     F.PRIVATE -> "PRIVATE"
     F.YUV_420_888 -> "YUV_420_888"
+    F.YCBCR_P210 -> "YCBCR_P210"
     F.YCBCR_P010 -> "YCBCR_P010"
     F.HEIC -> "HEIC"
     F.JPEG_R -> "JPEG_R"
@@ -125,16 +142,18 @@ internal class CameraProbe(private val context: Context, private val aliases: Ca
             thermal, cameras, errors)
     }
 
-    private fun readCamera(id: String, listed: Boolean, c: C?, children: List<String>?): JSONObject {
+    private fun readCamera(id: String, listed: Boolean, source: C?, children: List<String>?): JSONObject {
         val record = JSONObject().put("cameraId", aliases.alias(id)).put("listed", listed)
         record.field("physicalIds", children?.map { aliases.alias(it) })
-        if (c == null) return record.put("status", "UNVERIFIED")
+        if (source == null) return record.put("status", "UNVERIFIED")
+        val reads = KeyReads()
+        val c = SafeCharacteristics(source, reads)
         return metadata {
             val map = attempt { c[C.SCALER_STREAM_CONFIGURATION_MAP] }
             val formats = attempt { map?.outputFormats?.toSet() }
             val caps = attempt { c[C.REQUEST_AVAILABLE_CAPABILITIES]?.toSet() }
-            val requests = metadata { c.availableCaptureRequestKeys }
-            val results = metadata { c.availableCaptureResultKeys }
+            val requests = reads.read("requestKeys") { source.availableCaptureRequestKeys }
+            val results = reads.read("resultKeys") { source.availableCaptureResultKeys }
             val ext = if (listed) attempt { extensions(manager, id) } else null
             val modeNames = ext?.map { it.getString("mode") }
             record.apply {
@@ -172,6 +191,15 @@ internal class CameraProbe(private val context: Context, private val aliases: Ca
                 field("aeModes", c[C.CONTROL_AE_AVAILABLE_MODES]?.toList())
                 field("oisModes", c[C.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION]?.toList())
                 field("videoStabilizationModes", c[C.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES]?.toList())
+                field("toneMapModes", c[C.TONEMAP_AVAILABLE_TONE_MAP_MODES]?.toList())
+                field("maxCurvePoints", c[C.TONEMAP_MAX_CURVE_POINTS])
+                field("denoiseModes", c[C.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES]?.toList())
+                field("edgeModes", c[C.EDGE_AVAILABLE_EDGE_MODES]?.toList())
+                field("faceDetectModes", c[C.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES]?.toList())
+                field("maxFaces", c[C.STATISTICS_INFO_MAX_FACE_COUNT])
+                field("distortionModes", c[C.DISTORTION_CORRECTION_AVAILABLE_MODES]?.toList())
+                field("minFocusDiopters", c[C.LENS_INFO_MINIMUM_FOCUS_DISTANCE]?.takeIf { it.isFinite() })
+                field("multiResolutionMapPresent", c[C.SCALER_MULTI_RESOLUTION_STREAM_CONFIGURATION_MAP] != null)
                 field("physicalSync", c[C.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE]?.toInt())
                 field("timestampSource", c[C.SENSOR_INFO_TIMESTAMP_SOURCE])
                 field("outputStreams", streamReport(map))
@@ -197,23 +225,42 @@ internal class CameraProbe(private val context: Context, private val aliases: Ca
                     field("whiteLevel", c[C.SENSOR_INFO_WHITE_LEVEL])
                     field("blackPatternPresent", c[C.SENSOR_BLACK_LEVEL_PATTERN] != null)
                     field("filterArray", c[C.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT])
+                    field("calibrationTransform1IsIdentity", reads.read("identityCheck") {
+                        c[C.SENSOR_CALIBRATION_TRANSFORM1]?.let { transform ->
+                            (0..8).all { i ->
+                                val value = transform.getElement(i % 3, i / 3).toDouble()
+                                kotlin.math.abs(value - (if (i % 4 == 0) 1.0 else 0.0)) <= 0.001
+                            }
+                        }
+                    })
+                    field("shadingMapModes", c[C.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES]?.toList())
                     field("shadingMapKey", results?.contains(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP))
                     field("noiseProfileKey", results?.contains(CaptureResult.SENSOR_NOISE_PROFILE))
                     field("dynamicBlackKey", results?.contains(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL))
                     field("dynamicWhiteKey", results?.contains(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL))
                 })
                 if (Build.VERSION.SDK_INT >= 33) {
+                    field("streamUseCases", c[C.SCALER_AVAILABLE_STREAM_USE_CASES]?.toList())
                     field("dynamicRangeProfiles", attempt { c[C.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES]?.supportedProfiles?.sorted() })
                     field("recommendedTenBit", c[C.REQUEST_RECOMMENDED_TEN_BIT_DYNAMIC_RANGE_PROFILE])
                     field("flashMaxLevel", c[C.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL])
                 }
                 if (Build.VERSION.SDK_INT >= 34) {
+                    field("jpegColorSpaces", reads.read("jpegColorSpaces") {
+                        c[C.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES]?.getSupportedColorSpaces(F.JPEG)?.map { it.name }?.sorted()
+                    })
                     field("settingsOverrides", c[C.CONTROL_AVAILABLE_SETTINGS_OVERRIDES]?.toList())
                     field("autoframing", c[C.CONTROL_AUTOFRAMING_AVAILABLE])
                 }
                 if (Build.VERSION.SDK_INT >= 35) {
                     field("sessionQueryVersion", c[C.INFO_SESSION_CONFIGURATION_QUERY_VERSION])
                     if (listed && map != null) field("sessionQueries", attempt { querySessions(manager, id, map) })
+                }
+                if (Build.VERSION.SDK_INT >= 36) {
+                    field("aePriorityModes", c[C.CONTROL_AE_AVAILABLE_PRIORITY_MODES]?.toList())
+                    field("colorCorrectionModes", c[C.COLOR_CORRECTION_AVAILABLE_MODES]?.toList())
+                    field("whiteBalanceKelvin", c[C.COLOR_CORRECTION_COLOR_TEMPERATURE_RANGE]?.toString())
+                    field("zoomMethodKey", requests?.contains(CaptureRequest.CONTROL_ZOOM_METHOD))
                 }
                 put("features", JSONObject().apply {
                     put("raw", feature(rawSupport(caps?.contains(C.REQUEST_AVAILABLE_CAPABILITIES_RAW), formats?.contains(F.RAW_SENSOR))))
@@ -233,9 +280,13 @@ internal class CameraProbe(private val context: Context, private val aliases: Ca
                     put("nightExtension", feature(modeNames?.contains("NIGHT"), true, "extensions"))
                     put("hdrExtension", feature(modeNames?.contains("HDR"), true, "extensions"))
                     put("ois", feature(c[C.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION]?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)))
-                    put("videoStabilization", feature(c[C.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES]?.any { it != 0 }))
+                    put("videoStabilization", feature(c[C.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES]?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)))
+                    put("previewStabilization", feature(if (Build.VERSION.SDK_INT >= 33)
+                        c[C.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES]?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION) else null))
                     put("lowLightBoost", feature(if (Build.VERSION.SDK_INT >= 35) c[C.CONTROL_AE_AVAILABLE_MODES]?.contains(CameraMetadata.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY) else null))
                 })
+                field("failedKeys", reads.failures)
+                if (reads.failures.isNotEmpty()) put("status", "PARTIAL")
             }
         } ?: record.put("status", "PARTIAL")
     }

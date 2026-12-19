@@ -1,7 +1,7 @@
 name: S24 diagnostic
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'astra/issue-1-device-probe']
   push:
     branches: [main]
   workflow_dispatch:
@@ -32,7 +32,7 @@ jobs:
       - name: Check signature and package
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk NovaCamera-M0.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose NovaCamera-M0.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs NovaCamera-M0.apk
           sha256sum NovaCamera-M0.apk | tee NovaCamera-M0.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -11,8 +11,8 @@ android {
         applicationId 'dev.novacamera.probe'
         minSdk 31
         targetSdk 36
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 2
+        versionName '0.1.1'
     }
     buildFeatures { buildConfig true }
     testOptions { unitTests.includeAndroidResources = true }
@@ -36,6 +36,22 @@ dependencies {
     testImplementation 'org.json:json:20250517'
 }
 
+// Resolve the API 35 test runtime once, before launching the offline test JVM.
+configurations { robolectricSdk }
+dependencies {
+    robolectricSdk 'org.robolectric:android-all-instrumented:15-robolectric-13954326-i7@jar'
+}
 tasks.withType(Test).configureEach {
-    systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+    inputs.files(configurations.robolectricSdk)
+    testLogging { events 'passed', 'skipped', 'failed' }
+    systemProperty 'robolectric.offline', 'true'
+    doFirst {
+        def jar = configurations.robolectricSdk.singleFile
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        jar.eachByte(65536) { bytes, count -> digest.update(bytes, 0, count) }
+        if (digest.digest().encodeHex().toString() != '06c4c8602d6db7486266a982bc55834ed6dfebd62a0b88daca204139ecf142cb') {
+            throw new GradleException('Unexpected Robolectric API 35 SDK checksum')
+        }
+        systemProperty 'robolectric.dependency.dir', jar.parent
+    }
 }

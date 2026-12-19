@@ -9,26 +9,40 @@ import android.util.Size
 import androidx.annotation.RequiresApi
 import org.json.JSONObject
 
-// API 35 can ask the HAL about concrete stream combinations without opening a second camera.
+internal fun sessionAnswer(listed: Boolean?, sized: Boolean, query: () -> Boolean?): Boolean? = when {
+    listed == false -> false
+    listed == null || !sized -> null
+    else -> attempt(query)
+}
+
 @RequiresApi(35)
 internal fun querySessions(manager: CameraManager, id: String, map: StreamConfigurationMap): List<JSONObject>? {
-    if (!manager.isCameraDeviceSetupSupported(id)) return null
-    val setup = manager.getCameraDeviceSetup(id)
+    val available = attempt { map.outputFormats.toSet() }
+    val setup = attempt {
+        if (manager.isCameraDeviceSetupSupported(id)) manager.getCameraDeviceSetup(id) else null
+    }
     fun pick(format: Int, maxWidth: Int, maxHeight: Int): Size? =
         attempt { map.getOutputSizes(format) }?.filter { it.width <= maxWidth && it.height <= maxHeight }
             ?.maxByOrNull { it.width.toLong() * it.height }
-    val preview = pick(F.PRIVATE, 1920, 1080) ?: return null
-    return listOf(listOf(F.JPEG), listOf(F.YUV_420_888, F.JPEG), listOf(F.RAW_SENSOR), listOf(F.JPEG_R))
-        .map { formats ->
-            val streamSizes = listOf(F.PRIVATE to preview) + formats.map { fmt ->
-                fmt to if (fmt == F.YUV_420_888) pick(fmt, 1280, 720) else pick(fmt, Int.MAX_VALUE, Int.MAX_VALUE)
-            }
-            val supported = attempt {
-                val outputs = streamSizes.map { (fmt, size) -> OutputConfiguration(fmt, requireNotNull(size)) }
-                setup.isSessionConfigurationSupported(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs))
-            }
-            feature(supported, source = "session-query").apply {
-                field("streams", streamSizes.map { (fmt, size) -> formatName(fmt) + "@" + (size ?: "unavailable") })
-            }
+    val preview = F.PRIVATE to pick(F.PRIVATE, 1920, 1080)
+    fun largest(format: Int) = format to pick(format, Int.MAX_VALUE, Int.MAX_VALUE)
+    val jpeg = largest(F.JPEG)
+    return listOf(
+        listOf(preview, jpeg),
+        listOf(preview, F.YUV_420_888 to pick(F.YUV_420_888, 1280, 720), jpeg),
+        listOf(preview, F.YUV_420_888 to pick(F.YUV_420_888, 640, 480), jpeg),
+        listOf(preview, largest(F.RAW_SENSOR)),
+        listOf(preview, largest(F.JPEG_R))
+    ).map { streams ->
+        val listed = available?.let { formats -> streams.all { it.first in formats } }
+        val sizesKnown = streams.all { it.second != null }
+        val supported = sessionAnswer(listed, sizesKnown) {
+            if (setup == null) return@sessionAnswer null
+            val out = streams.map { (fmt, size) -> OutputConfiguration(fmt, size ?: return@sessionAnswer null) }
+            setup.isSessionConfigurationSupported(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, out))
         }
+        feature(supported, source = if (listed == false) "stream-map" else "session-query").apply {
+            field("streams", streams.map { (fmt, size) -> formatName(fmt) + "@" + (size ?: "unavailable") })
+        }
+    }
 }

@@ -391,6 +391,11 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks {
             engine.current?.let { info ->
                 appendLine("Camera ${info.cameraId} · modes: ${info.modes.joinToString { it.label }}")
                 appendLine("Ultra HDR ${if (info.ultraHdrSupported) "available" else "not available"} for ${info.config.mode.label}")
+                appendLine("Instant via ${when (info.instant) {
+                    InstantStrategy.CAMERAX_ZSL -> "CameraX zero-shutter-lag"
+                    InstantStrategy.HAL_ZSL_HINT -> "HAL zero-shutter-lag hint"
+                    InstantStrategy.NONE -> "— (not supported)"
+                }}")
             }
             appendLine()
             val keys = stats.keys()

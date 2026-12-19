@@ -21,6 +21,8 @@ enum class CaptureMode(val label: String, val cameraXMode: Int, val vendorExtens
     FAST("Fast", ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY),
     QUALITY("Quality", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY),
     INSTANT("Instant", ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG),
+    /** Sensor RAW (DNG) plus the ISP JPEG of the same frame: the baseline for our own rendering. */
+    RAW("RAW", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY),
     // Device-maker multi-frame processing exposed through Android Camera Extensions.
     // The owner's S24 (Exynos, Android 17) reports NIGHT, BOKEH and FACE_RETOUCH; no AUTO/HDR.
     NIGHT("Night", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.NIGHT),
@@ -30,8 +32,8 @@ enum class CaptureMode(val label: String, val cameraXMode: Int, val vendorExtens
 
     val isVendor get() = vendorExtension != null
 
-    /** Multi-frame vendor modes can take seconds; allow only one outstanding capture. */
-    val maxInFlight get() = if (isVendor) 1 else 2
+    /** Multi-frame vendor modes and RAW (one RAW buffer on the S24) allow one outstanding capture. */
+    val maxInFlight get() = if (isVendor || this == RAW) 1 else 2
 
     companion object {
         fun parse(name: String?) = entries.firstOrNull { it.name == name } ?: FAST
@@ -55,10 +57,11 @@ fun instantStrategy(cameraXZsl: Boolean, halZslKey: Boolean) = when {
  * Modes the bound camera can run. ZSL needs PRIVATE reprocessing, which CameraX reports per
  * camera; vendor modes appear only when the extension is available for this camera.
  */
-fun availableModes(zslSupported: Boolean, vendor: Set<Int> = emptySet()): List<CaptureMode> =
+fun availableModes(zslSupported: Boolean, vendor: Set<Int> = emptySet(), raw: Boolean = false): List<CaptureMode> =
     CaptureMode.entries.filter { mode ->
         when {
             mode == CaptureMode.INSTANT -> zslSupported
+            mode == CaptureMode.RAW -> raw
             mode.vendorExtension != null -> mode.vendorExtension in vendor
             else -> true
         }

@@ -181,14 +181,14 @@ class CameraEngine(
         val base = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
         val baseInfo = runCatching { p.getCameraInfo(base) }.getOrNull()
         val instant = instantStrategy(baseInfo?.isZslSupported == true, baseInfo?.let { halZslKey(it) } == true)
-        val modes = availableModes(instant != InstantStrategy.NONE, vendorModes(base))
+        val modes = availableModes(instant != InstantStrategy.NONE, vendorModes(base), baseInfo?.let { rawJpegSupported(it) } == true)
         val (mode, modeNotice) = resolveMode(requested.mode, modes)
         val selector = mode.vendorExtension?.let { ext ->
             runCatching { extensions?.getExtensionEnabledCameraSelector(base, ext) }.getOrNull()
         } ?: base
         val cameraInfo = if (selector === base) baseInfo else runCatching { p.getCameraInfo(selector) }.getOrNull()
         val hdrSupported = cameraInfo?.let { ultraHdrSupported(it) } == true
-        val hdr = requested.ultraHdr && hdrSupported
+        val hdr = requested.ultraHdr && hdrSupported && mode != CaptureMode.RAW
         val hdrNotice = if (requested.ultraHdr && !hdrSupported) "Ultra HDR isn't available on this camera" else null
         val config = requested.copy(front = front, mode = mode, ultraHdr = hdr)
         val notice = listOfNotNull(modeNotice, hdrNotice).joinToString(". ").ifEmpty { null }
@@ -206,6 +206,10 @@ class CameraEngine(
 
     private fun describe(config: Config) =
         config.mode.label + if (config.ultraHdr) " + Ultra HDR" else ""
+
+    private fun rawJpegSupported(info: CameraInfo) = runCatching {
+        ImageCapture.OUTPUT_FORMAT_RAW_JPEG in ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
+    }.getOrDefault(false)
 
     private fun ultraHdrSupported(info: CameraInfo) = runCatching {
         ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR in ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
@@ -236,7 +240,8 @@ class CameraEngine(
             .setCaptureMode(if (halZsl) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else config.mode.cameraXMode)
             .setFlashMode(config.flash.cameraXMode)
             .setResolutionSelector(stillSelector)
-        if (config.ultraHdr) stillBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
+        if (config.mode == CaptureMode.RAW) stillBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+        else if (config.ultraHdr) stillBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
         Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(probe)
         Camera2Interop.Extender(stillBuilder).setSessionCaptureCallback(probe).also {
             if (halZsl) it.setCaptureRequestOption(CaptureRequest.CONTROL_ENABLE_ZSL, true)
@@ -384,22 +389,47 @@ class CameraEngine(
             onDone(CaptureOutcome(uri, error, session.config.mode, session.config.ultraHdr, started,
                 saved, zoom, thermal, still, record))
         }
+        val name = photoName(System.currentTimeMillis())
+        val raw = session.config.mode == CaptureMode.RAW
+        var pending = if (raw) 2 else 1
+        var savedJpeg: Uri? = null
         return try {
             shot.targetRotation = rotation
-            val output = ImageCapture.OutputFileOptions.Builder(
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, "$name.jpg")
+            val jpegOptions = ImageCapture.OutputFileOptions.Builder(
                 context.contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
             ).build()
-            shot.takePicture(output, main, object : ImageCapture.OnImageSavedCallback {
+            val callback = object : ImageCapture.OnImageSavedCallback {
                 override fun onCaptureStarted() {
                     started = SystemClock.elapsedRealtime() - press
                     onStarted()
                 }
                 override fun onCaptureProcessProgressed(progress: Int) = onProgress(progress)
-                override fun onImageSaved(result: ImageCapture.OutputFileResults) =
-                    finish(result.savedUri, if (result.savedUri == null) "NO_MEDIA_URI" else null)
+                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                    if (result.imageFormat != android.graphics.ImageFormat.RAW_SENSOR) savedJpeg = result.savedUri ?: savedJpeg
+                    pending--
+                    val uri = savedJpeg ?: result.savedUri
+                    if (pending <= 0) finish(uri, if (uri == null) "NO_MEDIA_URI" else null)
+                    // Safety net: never leave the shutter blocked if a second callback is not delivered.
+                    else android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        { finish(uri, if (uri == null) "NO_MEDIA_URI" else "RAW_PAIR_INCOMPLETE") }, 8000)
+                }
                 override fun onError(exception: ImageCaptureException) =
-                    finish(null, "CAPTURE_${exception.imageCaptureError}")
-            })
+                    finish(savedJpeg, "CAPTURE_${exception.imageCaptureError}")
+            }
+            if (raw) {
+                val dng = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, "$name.dng")
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/NovaCamera")
+                }
+                val rawOptions = ImageCapture.OutputFileOptions.Builder(
+                    context.contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, dng
+                ).build()
+                shot.takePicture(rawOptions, jpegOptions, main, callback)
+            } else {
+                shot.takePicture(jpegOptions, main, callback)
+            }
             true
         } catch (e: Exception) {
             finish(null, "CAPTURE_${e.javaClass.simpleName}")

@@ -1,4 +1,4 @@
-# NovaCamera M0 handover
+# NovaCamera handover
 
 Updated 2026-12-19 by Astra on `astra/issue-1-device-probe`. See [issue #1](https://github.com/badr375/NovaCamera/issues/1), [PR #2](https://github.com/badr375/NovaCamera/pull/2) and the [test guide](M0.md).
 

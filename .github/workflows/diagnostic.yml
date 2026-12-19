@@ -1,7 +1,7 @@
-name: S24 diagnostic
+name: NovaCamera debug APK
 on:
   pull_request:
-    branches: [main, 'astra/issue-1-device-probe']
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -31,14 +31,16 @@ jobs:
         run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - name: Check signature and package
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk NovaCamera-M0.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs NovaCamera-M0.apk
-          sha256sum NovaCamera-M0.apk | tee NovaCamera-M0.sha256
+          cp app/build/outputs/apk/debug/app-debug.apk NovaCamera-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs NovaCamera-debug.apk | tee signer.txt
+          # Every CI build must carry the shared debug certificate so it installs as an update.
+          grep -q "7e1e1224aaba7e54f178aa0f8b62489b014af325bfb98f36ebbc37f519fee8d1" signer.txt
+          sha256sum NovaCamera-debug.apk | tee NovaCamera-debug.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: NovaCamera-M0
+          name: NovaCamera-debug-${{ github.sha }}
           path: |
-            NovaCamera-M0.apk
-            NovaCamera-M0.sha256
+            NovaCamera-debug.apk
+            NovaCamera-debug.sha256
           if-no-files-found: error
           retention-days: 14

@@ -26,7 +26,7 @@ internal class CameraAliases {
     }
 }
 
-internal data class LensSample(val physicalId: String?, val zoom: Float?, val focalMm: Float?,
+data class LensSample(val physicalId: String?, val zoom: Float?, val focalMm: Float?,
     val iso: Int? = null, val exposureNs: Long? = null, val aeIndex: Int? = null
 ) {
     fun json() = JSONObject().apply {

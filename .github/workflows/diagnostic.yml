@@ -23,7 +23,10 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Prepare SDK
-        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+          fi
       - name: Test, lint and assemble
         run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - name: Check signature and package

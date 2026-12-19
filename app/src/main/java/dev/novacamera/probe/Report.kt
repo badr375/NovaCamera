@@ -27,7 +27,9 @@ internal class CameraAliases {
 }
 
 data class LensSample(val physicalId: String?, val zoom: Float?, val focalMm: Float?,
-    val iso: Int? = null, val exposureNs: Long? = null, val aeIndex: Int? = null
+    val iso: Int? = null, val exposureNs: Long? = null, val aeIndex: Int? = null,
+    /** CaptureResult.CONTROL_AF_STATE, LENS_FOCUS_DISTANCE (diopters), SENSOR_TIMESTAMP (ns). */
+    val afState: Int? = null, val focusDiopters: Float? = null, val sensorTimestampNs: Long? = null
 ) {
     fun json() = JSONObject().apply {
         put("activePhysicalId", physicalId ?: JSONObject.NULL)
@@ -36,6 +38,8 @@ data class LensSample(val physicalId: String?, val zoom: Float?, val focalMm: Fl
         field("iso", iso)
         field("exposureNs", exposureNs)
         field("aeIndex", aeIndex)
+        if (afState != null) put("afState", afState)
+        if (focusDiopters != null) put("focusDiopters", focusDiopters.toDouble())
     }
 }
 

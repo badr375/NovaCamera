@@ -98,7 +98,8 @@ class CameraEngine(
         val pressToSavedMs: Long?,
         val zoom: Float?,
         val thermal: Int?,
-        val still: LensSample?
+        val still: LensSample?,
+        val record: CaptureRecord
     )
 
     private val main = ContextCompat.getMainExecutor(context)
@@ -111,6 +112,9 @@ class CameraEngine(
     private var imageCapture: ImageCapture? = null
     private var evidence: CaptureEvidence? = null
     private var info: SessionInfo? = null
+    private var lenses: Map<String, LensModel> = emptyMap()
+    private var reference: LensModel? = null
+    private var realtimeTimestamps = false
     private var streaming = false
     private var open = false
     private var announced = false
@@ -261,9 +265,48 @@ class CameraEngine(
             if (exposure.isExposureCompensationSupported) exposure.exposureCompensationRange.let { it.lower..it.upper } else 0..0,
             exposure.exposureCompensationStep, canFlip, notice, instant
         )
+        loadOptics(bound.cameraInfo)
         observe(bound, gen)
         return true
     }
+
+    /** Reads module geometry for the bound camera and its physical members. */
+    private fun loadOptics(cameraInfo: CameraInfo) {
+        val manager = context.getSystemService(CameraManager::class.java) ?: return
+        val id = runCatching { Camera2CameraInfo.from(cameraInfo).cameraId }.getOrNull() ?: return
+        fun model(cameraId: String): LensModel? = runCatching {
+            val c = manager.getCameraCharacteristics(cameraId)
+            val size = c[CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE] ?: return@runCatching null
+            LensModel(
+                aliases.alias(cameraId),
+                c[CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS]?.firstOrNull() ?: return@runCatching null,
+                size.width, size.height,
+                c[CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE] ?: 0f,
+                c[CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION]
+                    ?.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+            )
+        }.getOrNull()
+        val logical = runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+        reference = model(id)
+        realtimeTimestamps = logical?.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
+            CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+        val members = runCatching { logical?.physicalCameraIds.orEmpty() }.getOrDefault(emptySet())
+        lenses = (members.mapNotNull { model(it) } + listOfNotNull(reference)).associateBy { it.id }
+    }
+
+    /** The module that produced [sample] (falls back to the logical camera's own geometry). */
+    fun lensFor(sample: LensSample?): LensModel? =
+        sample?.physicalId?.let { lenses[it] } ?: reference
+
+    fun cropFor(sample: LensSample?): Float? {
+        val lens = lensFor(sample) ?: return null
+        val ref = reference ?: return null
+        return cropFactor(sample?.zoom, lens.nativeRatio(ref))
+    }
+
+    /** Live physics-based advice for a preview sample. */
+    fun adviceFor(sample: LensSample): List<Advice> =
+        adviceFor(lensFor(sample), cropFor(sample), sample.afState, sample.focusDiopters, sample.exposureNs)
 
     private fun observe(bound: Camera, gen: Long) {
         bound.cameraInfo.cameraState.observe(owner) { state ->
@@ -313,6 +356,7 @@ class CameraEngine(
         if (!announced || inFlight >= session.config.mode.maxInFlight) return false
         val gen = generation
         val press = SystemClock.elapsedRealtime()
+        val pressNanos = SystemClock.elapsedRealtimeNanos()
         val window = evidence?.still?.takeIf { inFlight == 0 }
         window?.begin()
         inFlight++
@@ -329,8 +373,16 @@ class CameraEngine(
             if (done) return
             done = true
             if (gen == generation) inFlight = (inFlight - 1).coerceAtLeast(0)
+            val still = window?.finish()
+            val saved = if (uri != null) SystemClock.elapsedRealtime() - press else null
+            val lag = still?.sensorTimestampNs?.takeIf { realtimeTimestamps }?.let { (it - pressNanos) / 1e6 }
+            val record = CaptureRecord(
+                session.config.mode.label, session.config.ultraHdr, still?.zoom ?: zoom, still?.physicalId,
+                cropFor(still ?: LensSample(null, zoom, null)), still?.focalMm, still?.iso, still?.exposureNs,
+                still?.afState, still?.focusDiopters, lag, started, saved, thermal, error
+            )
             onDone(CaptureOutcome(uri, error, session.config.mode, session.config.ultraHdr, started,
-                if (uri != null) SystemClock.elapsedRealtime() - press else null, zoom, thermal, window?.finish()))
+                saved, zoom, thermal, still, record))
         }
         return try {
             shot.targetRotation = rotation

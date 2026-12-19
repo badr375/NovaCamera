@@ -73,7 +73,9 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks {
     private lateinit var blockerAction: TextView
     private lateinit var flashOverlay: View
 
-    private val stats = LatencyStats()
+    private val session = CaptureSession()
+    private val adviceFilter = AdviceFilter()
+    private lateinit var advice: TextView
     private var lastOutcome: CameraEngine.CaptureOutcome? = null
     private var lastPhoto: Uri? = null
     private var lastLens: LensSample? = null
@@ -192,6 +194,12 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks {
 
     override fun onLens(sample: LensSample) {
         lastLens = sample
+        val shown = adviceFilter.update(engine.adviceFor(sample))
+        val text = shown?.text.orEmpty()
+        if (advice.text != text) {
+            advice.text = text
+            advice.animate().alpha(if (text.isEmpty()) 0f else 1f).setDuration(200).start()
+        }
     }
 
     private fun applySession(info: CameraEngine.SessionInfo) {
@@ -240,9 +248,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks {
         lastOutcome = outcome
         shutter.busy = engine.inFlight > 0
         shutter.isEnabled = engine.canQueue
-        val key = outcome.mode.label + if (outcome.ultraHdr) " + Ultra HDR" else ""
-        outcome.pressToStartedMs?.let { stats.add("$key · press→capture", it) }
-        outcome.pressToSavedMs?.let { stats.add("$key · press→saved", it) }
+        session.add(outcome.record)
         if (outcome.uri != null) {
             lastPhoto = outcome.uri
             loadThumbnail(outcome.uri)
@@ -398,29 +404,61 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks {
                 }}")
             }
             appendLine()
-            val keys = stats.keys()
-            if (keys.isEmpty()) appendLine("No photos yet.")
-            for (key in keys) {
-                val s = stats.summary(key) ?: continue
-                appendLine("$key\n  median ${s.median} ms · p95 ${s.p95} ms · n=${s.count}")
+            val reports = session.report()
+            if (reports.isEmpty()) appendLine("No photos yet. Take 10+ per mode for stable numbers.")
+            for (r in reports) {
+                appendLine("${r.mode} — ${r.attempts} shots, ${r.failures} failed")
+                r.shutterLag?.let { appendLine("  shutter lag " + line(it)) }
+                r.saved?.let { appendLine("  saved after " + line(it)) }
             }
             lastOutcome?.let { o ->
                 appendLine()
                 appendLine("Last photo")
-                appendLine("  mode ${o.mode.label}${if (o.ultraHdr) " + Ultra HDR" else ""} · zoom ${o.zoom?.let(::zoomLabel) ?: "?"}")
-                o.still?.let { s ->
-                    appendLine("  lens ${s.physicalId ?: "?"} · ${s.focalMm ?: "?"} mm · ISO ${s.iso ?: "?"} · ${s.exposureNs?.let { exposureLabel(it) } ?: "?"}")
-                } ?: appendLine("  still metadata unavailable")
-                o.error?.let { appendLine("  error $it") }
+                val rec = o.record
+                appendLine("  ${rec.mode} · zoom ${rec.zoom?.let(::zoomLabel) ?: "?"} · lens ${rec.physicalId ?: "?"}" +
+                    (rec.cropFactor?.let { String.format(java.util.Locale.US, " · digital ×%.1f", it) } ?: ""))
+                appendLine("  ISO ${rec.iso ?: "?"} · ${rec.exposureNs?.let { exposureLabel(it) } ?: "?"} · " +
+                    "AF ${rec.afState ?: "?"} · focus ${rec.focusDiopters?.let { String.format(java.util.Locale.US, "%.1f dpt", it) } ?: "?"}")
+                rec.error?.let { appendLine("  error $it") }
             }
-            lastLens?.let { appendLine(); appendLine("Live lens ${it.physicalId ?: "?"} · ${it.focalMm ?: "?"} mm · ISO ${it.iso ?: "?"}") }
         }
         AlertDialog.Builder(this)
             .setTitle("Camera lab")
             .setMessage(text)
             .setPositiveButton("Close", null)
+            .setNegativeButton("Export") { _, _ -> exportSession() }
             .setNeutralButton("Diagnostics") { _, _ -> startActivity(Intent(this, MainActivity::class.java)) }
             .show()
+    }
+
+    private fun line(s: Summary) = String.format(java.util.Locale.US,
+        "median %.0f ms · p95 %.0f · mean %.0f ±%.0f (95%% CI) · n=%d", s.median, s.p95, s.mean, (s.ciHigh - s.ciLow) / 2, s.n)
+
+    /** Shares the session measurements (no photos, names or location) through the system sheet. */
+    private fun exportSession() {
+        val device = org.json.JSONObject().apply {
+            put("model", android.os.Build.MODEL.takeIf { it.matches(Regex("SM-S92[0-9][A-Z0-9/]{0,5}")) } ?: "other")
+            put("api", android.os.Build.VERSION.SDK_INT)
+        }
+        val json = session.export(dev.novacamera.probe.BuildConfig.VERSION_NAME, device)
+        lifecycleScope.launch {
+            val uri = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = java.io.File(cacheDir, "reports").apply { mkdirs() }
+                    val file = java.io.File.createTempFile("nova-session-", ".json", dir)
+                    file.writeText(json)
+                    androidx.core.content.FileProvider.getUriForFile(this@CameraActivity, "$packageName.reports", file)
+                }.getOrNull()
+            }
+            if (uri == null) return@launch setStatus("Couldn't prepare the export.")
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = android.content.ClipData.newRawUri("NovaCamera session", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runCatching { startActivity(Intent.createChooser(send, "Export camera measurements")) }
+        }
     }
 
     private fun exposureLabel(ns: Long): String =
@@ -533,6 +571,16 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks {
         }
         stage.addView(status, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(10) })
+        advice = TextView(this).apply {
+            setTextColor(0xFF0C1012.toInt())
+            textSize = 13f
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply { cornerRadius = px(14f); setColor(0xE6FFD479.toInt()) }
+            alpha = 0f
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        stage.addView(advice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(60) })
         zoomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         stage.addView(zoomRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(14) })

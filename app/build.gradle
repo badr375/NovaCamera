@@ -44,6 +44,7 @@ dependencies {
     implementation "androidx.camera:camera-camera2:$camera"
     implementation "androidx.camera:camera-lifecycle:$camera"
     implementation "androidx.camera:camera-view:$camera"
+    implementation "androidx.camera:camera-extensions:$camera"
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.16.1'
     testImplementation 'org.json:json:20250517'

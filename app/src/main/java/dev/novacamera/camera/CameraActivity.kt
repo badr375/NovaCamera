@@ -215,12 +215,14 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks {
 
     private fun takePhoto() {
         if (!permitted()) return showPermission()
+        val vendor = engine.current?.config?.mode?.isVendor == true
         val accepted = engine.capture(deviceRotation, onStarted = {
             playShutterFeedback()
-        }) { outcome -> onCaptured(outcome) }
+            if (vendor) setStatus("Hold still…")
+        }, onProgress = { pct -> setStatus("Processing $pct%") }) { outcome -> onCaptured(outcome) }
         if (!accepted) return
         shutter.busy = engine.inFlight > 0
-        shutter.isEnabled = engine.inFlight < CameraEngine.MAX_IN_FLIGHT
+        shutter.isEnabled = engine.canQueue
     }
 
     private fun playShutterFeedback() {
@@ -237,7 +239,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks {
     private fun onCaptured(outcome: CameraEngine.CaptureOutcome) {
         lastOutcome = outcome
         shutter.busy = engine.inFlight > 0
-        shutter.isEnabled = engine.ready && engine.inFlight < CameraEngine.MAX_IN_FLIGHT
+        shutter.isEnabled = engine.canQueue
         val key = outcome.mode.label + if (outcome.ultraHdr) " + Ultra HDR" else ""
         outcome.pressToStartedMs?.let { stats.add("$key · press→capture", it) }
         outcome.pressToSavedMs?.let { stats.add("$key · press→saved", it) }
@@ -386,6 +388,10 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks {
     private fun showLab() {
         val text = buildString {
             appendLine("Measured on this phone during this session.")
+            engine.current?.let { info ->
+                appendLine("Camera ${info.cameraId} · modes: ${info.modes.joinToString { it.label }}")
+                appendLine("Ultra HDR ${if (info.ultraHdrSupported) "available" else "not available"} for ${info.config.mode.label}")
+            }
             appendLine()
             val keys = stats.keys()
             if (keys.isEmpty()) appendLine("No photos yet.")

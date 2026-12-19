@@ -4,6 +4,7 @@ import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.ImageCapture
+import androidx.camera.extensions.ExtensionMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -16,19 +17,37 @@ import kotlin.math.roundToInt
  * owner's S24 measurements show another mode is consistently better.
  */
 @OptIn(markerClass = [ExperimentalZeroShutterLag::class])
-enum class CaptureMode(val label: String, val cameraXMode: Int) {
+enum class CaptureMode(val label: String, val cameraXMode: Int, val vendorExtension: Int? = null) {
     FAST("Fast", ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY),
     QUALITY("Quality", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY),
-    INSTANT("Instant", ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG);
+    INSTANT("Instant", ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG),
+    // Device-maker multi-frame processing exposed through Android Camera Extensions.
+    SMART("Smart", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.AUTO),
+    HDR("HDR+", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.HDR),
+    NIGHT("Night", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.NIGHT);
+
+    val isVendor get() = vendorExtension != null
+
+    /** Multi-frame vendor modes can take seconds; allow only one outstanding capture. */
+    val maxInFlight get() = if (isVendor) 1 else 2
 
     companion object {
         fun parse(name: String?) = entries.firstOrNull { it.name == name } ?: FAST
     }
 }
 
-/** Modes the bound camera can run. ZSL needs PRIVATE reprocessing, which CameraX reports per camera. */
-fun availableModes(zslSupported: Boolean): List<CaptureMode> =
-    if (zslSupported) CaptureMode.entries.toList() else listOf(CaptureMode.FAST, CaptureMode.QUALITY)
+/**
+ * Modes the bound camera can run. ZSL needs PRIVATE reprocessing, which CameraX reports per
+ * camera; vendor modes appear only when the extension is available for this camera.
+ */
+fun availableModes(zslSupported: Boolean, vendor: Set<Int> = emptySet()): List<CaptureMode> =
+    CaptureMode.entries.filter { mode ->
+        when {
+            mode == CaptureMode.INSTANT -> zslSupported
+            mode.vendorExtension != null -> mode.vendorExtension in vendor
+            else -> true
+        }
+    }
 
 fun nextMode(current: CaptureMode, modes: List<CaptureMode>): CaptureMode {
     if (modes.isEmpty()) return CaptureMode.FAST

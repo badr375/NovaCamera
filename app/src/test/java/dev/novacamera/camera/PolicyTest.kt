@@ -1,6 +1,7 @@
 package dev.novacamera.camera
 
 import android.view.Surface
+import androidx.camera.extensions.ExtensionMode
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.TimeZone
@@ -8,11 +9,23 @@ import java.util.TimeZone
 class PolicyTest {
     @Test fun zslOnlyOfferedWhenSupported() {
         assertEquals(listOf(CaptureMode.FAST, CaptureMode.QUALITY), availableModes(false))
-        assertEquals(CaptureMode.entries.toList(), availableModes(true))
+        assertEquals(listOf(CaptureMode.FAST, CaptureMode.QUALITY, CaptureMode.INSTANT), availableModes(true))
         val (mode, notice) = resolveMode(CaptureMode.INSTANT, availableModes(false))
         assertEquals(CaptureMode.FAST, mode)
         assertNotNull(notice)
         assertNull(resolveMode(CaptureMode.QUALITY, availableModes(false)).second)
+    }
+
+    @Test fun vendorModesOnlyWhenExtensionAvailable() {
+        val modes = availableModes(false, setOf(ExtensionMode.NIGHT, ExtensionMode.BOKEH))
+        assertEquals(listOf(CaptureMode.FAST, CaptureMode.QUALITY, CaptureMode.NIGHT), modes)
+        assertEquals(CaptureMode.entries.toList(),
+            availableModes(true, setOf(ExtensionMode.AUTO, ExtensionMode.HDR, ExtensionMode.NIGHT)))
+        assertTrue(CaptureMode.NIGHT.isVendor)
+        assertEquals(1, CaptureMode.NIGHT.maxInFlight)
+        assertEquals(2, CaptureMode.FAST.maxInFlight)
+        assertFalse(CaptureMode.INSTANT.isVendor)
+        assertEquals(CaptureMode.FAST, resolveMode(CaptureMode.NIGHT, availableModes(false)).first)
     }
 
     @Test fun modeCyclesThroughAvailableOnly() {

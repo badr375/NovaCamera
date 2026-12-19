@@ -24,6 +24,7 @@ import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -100,6 +101,8 @@ class CameraEngine(
     private val aliases = CameraAliases()
     private var generation = 0L
     private var provider: ProcessCameraProvider? = null
+    private var extensions: ExtensionsManager? = null
+    private var extensionsChecked = false
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
     private var evidence: CaptureEvidence? = null
@@ -132,8 +135,31 @@ class CameraEngine(
                 return@addListener
             }
             provider = p
-            bind(p, config, gen)
+            withExtensions(p, gen) { bind(p, config, gen) }
         }, main)
+    }
+
+    /** Loads the vendor extensions manager once; a failure just means no vendor modes. */
+    private fun withExtensions(p: ProcessCameraProvider, gen: Long, then: () -> Unit) {
+        if (extensionsChecked) return then()
+        val future = try {
+            ExtensionsManager.getInstanceAsync(context, p)
+        } catch (e: Exception) {
+            extensionsChecked = true
+            return then()
+        }
+        future.addListener({
+            extensionsChecked = true
+            extensions = runCatching { future.get() }.getOrNull()
+            if (gen == generation) then()
+        }, main)
+    }
+
+    private fun vendorModes(base: CameraSelector): Set<Int> {
+        val manager = extensions ?: return emptySet()
+        return CaptureMode.entries.mapNotNull { it.vendorExtension }
+            .filter { runCatching { manager.isExtensionAvailable(base, it) }.getOrDefault(false) }
+            .toSet()
     }
 
     private fun bind(p: ProcessCameraProvider, requested: Config, gen: Long) {
@@ -144,21 +170,26 @@ class CameraEngine(
             return
         }
         val front = if (requested.front) hasFront else !hasBack
-        val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        val cameraInfo = runCatching { p.getCameraInfo(selector) }.getOrNull()
-        val modes = availableModes(cameraInfo?.isZslSupported == true)
+        val base = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val baseInfo = runCatching { p.getCameraInfo(base) }.getOrNull()
+        val modes = availableModes(baseInfo?.isZslSupported == true, vendorModes(base))
         val (mode, modeNotice) = resolveMode(requested.mode, modes)
+        val selector = mode.vendorExtension?.let { ext ->
+            runCatching { extensions?.getExtensionEnabledCameraSelector(base, ext) }.getOrNull()
+        } ?: base
+        val cameraInfo = if (selector === base) baseInfo else runCatching { p.getCameraInfo(selector) }.getOrNull()
         val hdrSupported = cameraInfo?.let { ultraHdrSupported(it) } == true
         val hdr = requested.ultraHdr && hdrSupported
         val hdrNotice = if (requested.ultraHdr && !hdrSupported) "Ultra HDR isn't available on this camera" else null
         val config = requested.copy(front = front, mode = mode, ultraHdr = hdr)
         val notice = listOfNotNull(modeNotice, hdrNotice).joinToString(". ").ifEmpty { null }
 
-        val attempts = listOf(config, config.copy(mode = CaptureMode.FAST, ultraHdr = false)).distinct()
-        for ((index, attempt) in attempts.withIndex()) {
+        val attempts = listOf(config to selector, config.copy(mode = CaptureMode.FAST, ultraHdr = false) to base).distinct()
+        for ((index, pair) in attempts.withIndex()) {
+            val (attempt, attemptSelector) = pair
             if (gen != generation) return
             val fallbackNotice = if (index > 0) "Couldn't start ${describe(config)}. Using Fast JPEG." else null
-            if (tryBind(p, selector, attempt, gen, hasBack && hasFront, modes, hdrSupported,
+            if (tryBind(p, attemptSelector, attempt, gen, hasBack && hasFront, modes, hdrSupported && attempt.mode == mode,
                     listOfNotNull(notice, fallbackNotice).joinToString(". ").ifEmpty { null })) return
         }
         callbacks.onStatus(Status.Failed("The camera couldn't start. Close other camera apps and retry.", "BIND_FAILED"))
@@ -256,10 +287,15 @@ class CameraEngine(
     val ready get() = announced
 
     /** Starts a capture. Returns false when the engine can't accept another one right now. */
-    fun capture(rotation: Int, onStarted: () -> Unit, onDone: (CaptureOutcome) -> Unit): Boolean {
+    fun capture(
+        rotation: Int,
+        onStarted: () -> Unit,
+        onProgress: (Int) -> Unit = {},
+        onDone: (CaptureOutcome) -> Unit
+    ): Boolean {
         val shot = imageCapture ?: return false
         val session = info ?: return false
-        if (!announced || inFlight >= MAX_IN_FLIGHT) return false
+        if (!announced || inFlight >= session.config.mode.maxInFlight) return false
         val gen = generation
         val press = SystemClock.elapsedRealtime()
         val window = evidence?.still?.takeIf { inFlight == 0 }
@@ -291,6 +327,7 @@ class CameraEngine(
                     started = SystemClock.elapsedRealtime() - press
                     onStarted()
                 }
+                override fun onCaptureProcessProgressed(progress: Int) = onProgress(progress)
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) =
                     finish(result.savedUri, if (result.savedUri == null) "NO_MEDIA_URI" else null)
                 override fun onError(exception: ImageCaptureException) =
@@ -351,7 +388,6 @@ class CameraEngine(
         runCatching { provider?.unbindAll() }
     }
 
-    companion object {
-        const val MAX_IN_FLIGHT = 2
-    }
+    /** Whether another capture can be queued with the current mode. */
+    val canQueue: Boolean get() = announced && inFlight < (info?.config?.mode?.maxInFlight ?: 1)
 }

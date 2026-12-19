@@ -17,15 +17,21 @@ class PolicyTest {
     }
 
     @Test fun vendorModesOnlyWhenExtensionAvailable() {
-        val modes = availableModes(false, setOf(ExtensionMode.NIGHT, ExtensionMode.BOKEH))
-        assertEquals(listOf(CaptureMode.FAST, CaptureMode.QUALITY, CaptureMode.NIGHT), modes)
+        val modes = availableModes(false, setOf(ExtensionMode.NIGHT, ExtensionMode.BOKEH, ExtensionMode.FACE_RETOUCH))
+        assertEquals(listOf(CaptureMode.FAST, CaptureMode.QUALITY, CaptureMode.NIGHT, CaptureMode.PORTRAIT), modes)
         assertEquals(CaptureMode.entries.toList(),
-            availableModes(true, setOf(ExtensionMode.AUTO, ExtensionMode.HDR, ExtensionMode.NIGHT)))
+            availableModes(true, setOf(ExtensionMode.AUTO, ExtensionMode.HDR, ExtensionMode.NIGHT, ExtensionMode.BOKEH)))
         assertTrue(CaptureMode.NIGHT.isVendor)
         assertEquals(1, CaptureMode.NIGHT.maxInFlight)
         assertEquals(2, CaptureMode.FAST.maxInFlight)
         assertFalse(CaptureMode.INSTANT.isVendor)
         assertEquals(CaptureMode.FAST, resolveMode(CaptureMode.NIGHT, availableModes(false)).first)
+    }
+
+    @Test fun instantPrefersCameraXThenHalHint() {
+        assertEquals(InstantStrategy.CAMERAX_ZSL, instantStrategy(cameraXZsl = true, halZslKey = true))
+        assertEquals(InstantStrategy.HAL_ZSL_HINT, instantStrategy(cameraXZsl = false, halZslKey = true))
+        assertEquals(InstantStrategy.NONE, instantStrategy(cameraXZsl = false, halZslKey = false))
     }
 
     @Test fun modeCyclesThroughAvailableOnly() {

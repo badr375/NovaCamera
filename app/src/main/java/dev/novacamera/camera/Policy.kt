@@ -22,9 +22,11 @@ enum class CaptureMode(val label: String, val cameraXMode: Int, val vendorExtens
     QUALITY("Quality", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY),
     INSTANT("Instant", ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG),
     // Device-maker multi-frame processing exposed through Android Camera Extensions.
+    // The owner's S24 (Exynos, Android 17) reports NIGHT, BOKEH and FACE_RETOUCH; no AUTO/HDR.
+    NIGHT("Night", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.NIGHT),
+    PORTRAIT("Portrait", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.BOKEH),
     SMART("Smart", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.AUTO),
-    HDR("HDR+", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.HDR),
-    NIGHT("Night", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.NIGHT);
+    HDR("HDR+", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY, ExtensionMode.HDR);
 
     val isVendor get() = vendorExtension != null
 
@@ -34,6 +36,19 @@ enum class CaptureMode(val label: String, val cameraXMode: Int, val vendorExtens
     companion object {
         fun parse(name: String?) = entries.firstOrNull { it.name == name } ?: FAST
     }
+}
+
+/**
+ * How "Instant" is achieved. CameraX ZSL needs PRIVATE reprocessing, which the S24's logical
+ * back camera does not advertise; its HAL does accept CONTROL_ENABLE_ZSL, which lets the HAL
+ * pick an already-captured frame for a STILL_CAPTURE request.
+ */
+enum class InstantStrategy { CAMERAX_ZSL, HAL_ZSL_HINT, NONE }
+
+fun instantStrategy(cameraXZsl: Boolean, halZslKey: Boolean) = when {
+    cameraXZsl -> InstantStrategy.CAMERAX_ZSL
+    halZslKey -> InstantStrategy.HAL_ZSL_HINT
+    else -> InstantStrategy.NONE
 }
 
 /**

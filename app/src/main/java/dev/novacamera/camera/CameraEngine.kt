@@ -5,6 +5,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.PowerManager
 import android.os.SystemClock
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.provider.MediaStore
 import android.util.Rational
 import androidx.annotation.OptIn
@@ -82,7 +85,8 @@ class CameraEngine(
         val evRange: IntRange,
         val evStep: Rational,
         val canFlip: Boolean,
-        val notice: String?
+        val notice: String?,
+        val instant: InstantStrategy = InstantStrategy.NONE
     )
 
     data class CaptureOutcome(
@@ -172,7 +176,8 @@ class CameraEngine(
         val front = if (requested.front) hasFront else !hasBack
         val base = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
         val baseInfo = runCatching { p.getCameraInfo(base) }.getOrNull()
-        val modes = availableModes(baseInfo?.isZslSupported == true, vendorModes(base))
+        val instant = instantStrategy(baseInfo?.isZslSupported == true, baseInfo?.let { halZslKey(it) } == true)
+        val modes = availableModes(instant != InstantStrategy.NONE, vendorModes(base))
         val (mode, modeNotice) = resolveMode(requested.mode, modes)
         val selector = mode.vendorExtension?.let { ext ->
             runCatching { extensions?.getExtensionEnabledCameraSelector(base, ext) }.getOrNull()
@@ -189,7 +194,7 @@ class CameraEngine(
             val (attempt, attemptSelector) = pair
             if (gen != generation) return
             val fallbackNotice = if (index > 0) "Couldn't start ${describe(config)}. Using Fast JPEG." else null
-            if (tryBind(p, attemptSelector, attempt, gen, hasBack && hasFront, modes, hdrSupported && attempt.mode == mode,
+            if (tryBind(p, attemptSelector, attempt, instant, gen, hasBack && hasFront, modes, hdrSupported && attempt.mode == mode,
                     listOfNotNull(notice, fallbackNotice).joinToString(". ").ifEmpty { null })) return
         }
         callbacks.onStatus(Status.Failed("The camera couldn't start. Close other camera apps and retry.", "BIND_FAILED"))
@@ -202,8 +207,15 @@ class CameraEngine(
         ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR in ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
     }.getOrDefault(false)
 
+    /** Whether the HAL lists CONTROL_ENABLE_ZSL as a settable request key for this camera. */
+    private fun halZslKey(info: CameraInfo): Boolean = runCatching {
+        val id = Camera2CameraInfo.from(info).cameraId
+        val manager = context.getSystemService(CameraManager::class.java)
+        CaptureRequest.CONTROL_ENABLE_ZSL in manager.getCameraCharacteristics(id).availableCaptureRequestKeys
+    }.getOrDefault(false)
+
     private fun tryBind(
-        p: ProcessCameraProvider, selector: CameraSelector, config: Config, gen: Long,
+        p: ProcessCameraProvider, selector: CameraSelector, config: Config, instant: InstantStrategy, gen: Long,
         canFlip: Boolean, modes: List<CaptureMode>, hdrSupported: Boolean, notice: String?
     ): Boolean {
         val aspect = ResolutionSelector.Builder()
@@ -215,13 +227,16 @@ class CameraEngine(
             .build()
         val probe = CaptureEvidence(aliases) { sample, _ -> main.execute { if (gen == generation) callbacks.onLens(sample) } }
         val previewBuilder = Preview.Builder().setResolutionSelector(aspect)
+        val halZsl = config.mode == CaptureMode.INSTANT && instant == InstantStrategy.HAL_ZSL_HINT
         val stillBuilder = ImageCapture.Builder()
-            .setCaptureMode(config.mode.cameraXMode)
+            .setCaptureMode(if (halZsl) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else config.mode.cameraXMode)
             .setFlashMode(config.flash.cameraXMode)
             .setResolutionSelector(stillSelector)
         if (config.ultraHdr) stillBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
         Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(probe)
-        Camera2Interop.Extender(stillBuilder).setSessionCaptureCallback(probe)
+        Camera2Interop.Extender(stillBuilder).setSessionCaptureCallback(probe).also {
+            if (halZsl) it.setCaptureRequestOption(CaptureRequest.CONTROL_ENABLE_ZSL, true)
+        }
         val preview = previewBuilder.build().also { it.setSurfaceProvider(viewFinder.surfaceProvider) }
         val still = stillBuilder.build()
         val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(still)
@@ -244,7 +259,7 @@ class CameraEngine(
         info = SessionInfo(
             config, id, modes, hdrSupported, bound.cameraInfo.hasFlashUnit(),
             if (exposure.isExposureCompensationSupported) exposure.exposureCompensationRange.let { it.lower..it.upper } else 0..0,
-            exposure.exposureCompensationStep, canFlip, notice
+            exposure.exposureCompensationStep, canFlip, notice, instant
         )
         observe(bound, gen)
         return true

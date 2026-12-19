@@ -17,6 +17,11 @@ import org.json.JSONObject
 
 // Empty lists are real answers. Missing keys and OEM exceptions stay unknown.
 internal inline fun <T> attempt(block: () -> T): T? = try { block() } catch (_: Exception) { null }
+// CameraCharacteristics asserts when the HAL omits mandatory request/result key arrays.
+private inline fun <T> metadata(block: () -> T): T? = try {
+    attempt(block)
+} catch (_: AssertionError) { null }
+
 internal fun JSONObject.field(name: String, value: Any?) {
     put(name, when (value) {
         null -> JSONObject.NULL
@@ -107,7 +112,7 @@ internal class CameraProbe(private val context: Context, private val aliases: Ca
         for (id in listed.orEmpty()) {
             if (Thread.currentThread().isInterrupted) break
             val c = attempt { manager.getCameraCharacteristics(id) }
-            val children = attempt { c?.physicalCameraIds?.sorted() }
+            val children = metadata { c?.physicalCameraIds?.sorted() }
             ids.addAll(children.orEmpty())
             cameras.add(readCamera(id, true, c, children))
         }
@@ -124,12 +129,12 @@ internal class CameraProbe(private val context: Context, private val aliases: Ca
         val record = JSONObject().put("cameraId", aliases.alias(id)).put("listed", listed)
         record.field("physicalIds", children?.map { aliases.alias(it) })
         if (c == null) return record.put("status", "UNVERIFIED")
-        return attempt {
+        return metadata {
             val map = attempt { c[C.SCALER_STREAM_CONFIGURATION_MAP] }
             val formats = attempt { map?.outputFormats?.toSet() }
             val caps = attempt { c[C.REQUEST_AVAILABLE_CAPABILITIES]?.toSet() }
-            val requests = attempt { c.availableCaptureRequestKeys }
-            val results = attempt { c.availableCaptureResultKeys }
+            val requests = metadata { c.availableCaptureRequestKeys }
+            val results = metadata { c.availableCaptureResultKeys }
             val ext = if (listed) attempt { extensions(manager, id) } else null
             val modeNames = ext?.map { it.getString("mode") }
             record.apply {
@@ -223,13 +228,13 @@ internal class CameraProbe(private val context: Context, private val aliases: Ca
                     put("yuvReprocessing", feature(caps?.contains(C.REQUEST_AVAILABLE_CAPABILITIES_YUV_REPROCESSING)))
                     put("jpeg", feature(formats?.contains(F.JPEG)))
                     put("heic", feature(formats?.contains(F.HEIC)))
-                    put("jpegR", feature(if (api >= 34) formats?.contains(F.JPEG_R) else null))
-                    put("heicUltraHdr", feature(if (api >= 36) formats?.contains(F.HEIC_ULTRAHDR) else null))
+                    put("jpegR", feature(if (Build.VERSION.SDK_INT >= 34) formats?.contains(F.JPEG_R) else null))
+                    put("heicUltraHdr", feature(if (Build.VERSION.SDK_INT >= 36) formats?.contains(F.HEIC_ULTRAHDR) else null))
                     put("nightExtension", feature(modeNames?.contains("NIGHT"), true, "extensions"))
                     put("hdrExtension", feature(modeNames?.contains("HDR"), true, "extensions"))
                     put("ois", feature(c[C.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION]?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)))
                     put("videoStabilization", feature(c[C.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES]?.any { it != 0 }))
-                    put("lowLightBoost", feature(if (api >= 35) c[C.CONTROL_AE_AVAILABLE_MODES]?.contains(CameraMetadata.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY) else null))
+                    put("lowLightBoost", feature(if (Build.VERSION.SDK_INT >= 35) c[C.CONTROL_AE_AVAILABLE_MODES]?.contains(CameraMetadata.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY) else null))
                 })
             }
         } ?: record.put("status", "PARTIAL")

@@ -5,6 +5,10 @@ import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -17,6 +21,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -45,6 +50,8 @@ class MainActivity : ComponentActivity() {
     private var token = 0L
     private var activeId = "unknown"
     private var previewTime: Long? = null
+    private var lastSample: LensSample? = null
+    private var sampleTime = 0L
     private var canFlip = false
     private var opening = false
     private var open = false
@@ -130,7 +137,7 @@ class MainActivity : ComponentActivity() {
         ui.retry.text = label
         ui.retry.setOnClickListener { action() }
         ui.settings.visibility = View.GONE
-        ui.prompt.visibility = View.VISIBLE
+        ui.promptContainer.visibility = View.VISIBLE
     }
 
     private fun release() {
@@ -152,6 +159,7 @@ class MainActivity : ComponentActivity() {
 
     private fun controls() {
         ui.shutter.enabledWhen(gate.canCapture)
+        for (i in 0 until ui.zoom.childCount) ui.zoom.getChildAt(i).enabledWhen(gate.canCapture)
         ui.flip.enabledWhen(canFlip && !gate.busy)
         ui.view.enabledWhen(state.lastPhoto != null && !gate.busy)
         ui.report.enabledWhen(state.inventory.value != null && !gate.busy)
@@ -164,7 +172,7 @@ class MainActivity : ComponentActivity() {
             ui.report.text = "Scanning…"
             state.scan()
         }
-        ui.prompt.visibility = View.GONE
+        ui.promptContainer.visibility = View.GONE
         ui.message.text = "Starting camera…"
         opening = true
         val session = gate.reset()
@@ -201,11 +209,41 @@ class MainActivity : ComponentActivity() {
         if (!permitted()) return permissionScreen()
         ui.message.text = "Camera paused"
         prompt(reason, "Retry") { start() }
+        if (state.front) {
+            ui.flip.enabledWhen(true)
+            canFlip = true
+        }
     }
 
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun bind(p: ProcessCameraProvider, session: Long) {
-        val preview = Preview.Builder().build()
+        val builder = Preview.Builder()
+        lastSample = null
+        // Sample preview metadata only. A still can come from a different physical lens.
+        Camera2Interop.Extender(builder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
+            private var nextSample = 0L
+            override fun onCaptureCompleted(
+                active: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult
+            ) {
+                val now = SystemClock.elapsedRealtime()
+                if (now < nextSample) return
+                nextSample = now + 200
+                val sample = attempt {
+                    LensSample(
+                        result[CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID]?.let { state.aliases.alias(it) },
+                        result[CaptureResult.CONTROL_ZOOM_RATIO]?.takeIf { it.isFinite() },
+                        result[CaptureResult.LENS_FOCAL_LENGTH]?.takeIf { it.isFinite() }
+                    )
+                }
+                mainExecutor.execute {
+                    if (gate.current(session)) {
+                        lastSample = sample
+                        sampleTime = now
+                    }
+                }
+            }
+        })
+        val preview = builder.build()
         preview.setSurfaceProvider(ui.preview.surfaceProvider)
         val shot = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
         val selector = if (state.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
@@ -283,10 +321,11 @@ class MainActivity : ComponentActivity() {
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/NovaCamera")
         }
         val start = SystemClock.elapsedRealtime()
+        val sample = lastSample?.takeIf { start - sampleTime in 0..1000 }
         var started: Long? = null
         fun finish(uri: Uri?, code: String?) {
             val ms = SystemClock.elapsedRealtime() - start
-            state.record(Run(id, elapsedPreview, started, if (uri != null) ms else null, code))
+            state.record(Run(id, elapsedPreview, started, if (uri != null) ms else null, code, sample))
             if (uri != null) state.lastPhoto = uri
             if (!gate.current(session)) return
             gate.complete(session)

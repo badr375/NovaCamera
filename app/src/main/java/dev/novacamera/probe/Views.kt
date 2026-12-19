@@ -97,6 +97,7 @@ internal class CameraScreen(val context: Context) {
         gravity = Gravity.CENTER
         setBackgroundColor(ink)
     }
+    val promptContainer = context.scroll(prompt).apply { isFillViewport = true }
     val help = context.label("", 16).apply { gravity = Gravity.CENTER }
     val flip = context.action("Flip") {}
     val view = context.action("View") {}
@@ -116,12 +117,12 @@ internal class CameraScreen(val context: Context) {
             prompt.item(help)
             prompt.item(retry, WRAP, gap = 14)
             prompt.item(settings, WRAP, gap = 8)
-            prompt.visibility = View.GONE
+            promptContainer.visibility = View.GONE
             root.item(FrameLayout(context).apply {
                 background = shape(Color.BLACK, 20)
                 clipToOutline = true
                 addView(preview, MATCH, MATCH)
-                addView(prompt, MATCH, MATCH)
+                addView(promptContainer, MATCH, MATCH)
             }, MATCH, 0, 1f, 12)
             root.item(lens, gap = 8)
             root.item(zoom, gap = 6)

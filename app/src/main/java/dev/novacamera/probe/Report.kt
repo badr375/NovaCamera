@@ -26,12 +26,21 @@ internal class CameraAliases {
     }
 }
 
+internal data class LensSample(val physicalId: String?, val zoom: Float?, val focalMm: Float?) {
+    fun json() = JSONObject().apply {
+        put("activePhysicalId", physicalId ?: JSONObject.NULL)
+        put("zoomRatio", zoom ?: JSONObject.NULL)
+        put("focalLengthMm", focalMm ?: JSONObject.NULL)
+    }
+}
+
 internal data class Run(
     val camera: String,
     val previewMs: Long? = null,
     val captureStartedMs: Long? = null,
     val savedMs: Long? = null,
-    val error: String? = null
+    val error: String? = null,
+    val previewAtPress: LensSample? = null
 ) {
     fun json() = JSONObject().apply {
         put("cameraId", camera)
@@ -40,6 +49,7 @@ internal data class Run(
         put("pressToCaptureStartedMs", captureStartedMs ?: JSONObject.NULL)
         put("pressToSavedMs", savedMs ?: JSONObject.NULL)
         put("previewObserved", previewMs != null)
+        put("previewAtPress", previewAtPress?.json() ?: JSONObject.NULL)
         put("jpegSaved", savedMs != null)
         put("errorCode", error ?: JSONObject.NULL)
     }

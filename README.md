@@ -4,7 +4,9 @@ NovaCamera is an original native Android computational photography project, init
 
 ## Current milestone: M0 — Device capability diagnostics
 
-Before promising any camera mode or image quality, discover what the actual reference phone exposes to a third-party app. Build a diagnostic APK, collect a sanitized capability report from the phone, and validate basic capture.
+[Install and test the diagnostic APK](docs/M0.md) · [GitHub Actions builds](https://github.com/badr375/NovaCamera/actions)
+
+The M0 app offers a live preview, JPEG capture, front/back switching and supported zoom presets. Open Report for the Camera2 inventory, observed CameraX events and user-controlled JSON export. Never post device reports, images or identifiers on a public issue.
 
 - [Shared AI engineering rules](AGENTS.md)
 - [Claude Code instructions](CLAUDE.md)
@@ -18,4 +20,4 @@ Use GitHub issues for scope, isolated branches and pull requests for changes, au
 
 ## Status
 
-Planning/bootstrap only. No camera engine, APK, models, or image-quality results have yet been implemented or verified.
+The debug build is implemented on the issue #1 branch. The owner still needs to exercise preview, gallery saving and diagnostics on a physical Galaxy S24. AI features and custom image rendering remain future work.

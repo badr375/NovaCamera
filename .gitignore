@@ -14,3 +14,4 @@ local.properties
 *.jpg
 *.jpeg
 novacamera-*.json
+!ci/nova-debug.keystore

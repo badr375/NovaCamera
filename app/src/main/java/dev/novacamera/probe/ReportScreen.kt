@@ -63,7 +63,8 @@ internal fun Context.reportPage(
     val observed = runs.asReversed().take(6).joinToString("\n") { run ->
         val outcome = when {
             run.error != null -> run.error.replace('_', ' ').lowercase()
-            run.savedMs != null -> "Photo saved in ${run.savedMs} ms"
+            run.savedMs != null -> "Saved in ${run.savedMs} ms · still lens ${run.stillResult?.physicalId ?: "unknown"}"
+            run.zoomSample != null -> "${run.zoomSample.zoom}× · preview lens ${run.zoomSample.physicalId ?: "unknown"}"
             else -> "Preview started in ${run.previewMs} ms"
         }
         "Camera ${run.camera}   $outcome"

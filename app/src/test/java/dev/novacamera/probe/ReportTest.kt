@@ -51,7 +51,7 @@ class ReportTest {
         val camera = JSONObject().put("cameraId", "2").put("features", JSONObject().put("jpeg", feature(true)))
         val inv = Inventory(34, null, null, 1, listOf(camera))
         val initial = JSONObject(inv.export(emptyList()))
-        assertEquals(1, initial.getInt("schemaVersion"))
+        assertEquals(2, initial.getInt("schemaVersion"))
         assertEquals(0, initial.getJSONArray("observations").length())
         val doc = JSONObject(inv.export(listOf(Run("2", 133, 80, 340))))
         assertEquals(setOf("schemaVersion", "appVersion", "platform", "cameras", "scanError", "observations"), doc.keys().asSequence().toSet())
@@ -102,5 +102,47 @@ class ReportTest {
         assertTrue(gate.busy)
         gate.complete(next)
         assertTrue(gate.canCapture)
+    }
+
+    @Test fun zoomRejectsPreviousLensAndStaleResults() {
+        val samples = ZoomEvidence()
+        val tele = LensSample("6", 2.994f, 7f)
+        samples.reset(3f, 200L)
+        assertFalse(samples.observe(tele, 199L))
+        assertFalse(samples.observe(LensSample("5", 1f, 5.4f), 201L))
+        assertNull(samples.recent(205L))
+        assertTrue(samples.observe(tele, 220L))
+        assertFalse(samples.observe(tele, 260L))
+        assertEquals(tele, samples.recent(500L))
+        assertNull(samples.recent(700L))
+        samples.reset(1f, 710L)
+        assertNull(samples.recent(710L))
+    }
+
+    @Test fun requireSingleMatchingStillFrameAndNeverSubstitutePreview() {
+        val result = LensSample("2", 1f, 4f, 125, 9000000)
+        val shot = StillWindow()
+        shot.begin()
+        shot.started(10)
+        shot.completed(9, result)
+        assertNull(shot.finish())
+        shot.begin()
+        shot.completed(10, result)
+        shot.started(11)
+        shot.completed(11, result)
+        assertEquals(result, shot.finish())
+        shot.begin()
+        shot.started(12)
+        shot.started(13)
+        shot.completed(13, result)
+        assertNull(shot.finish())
+        assertTrue(Run("0", previewAtPress = result).json().isNull("stillResult"))
+        assertEquals(125, Run("0", stillResult = result).json().getJSONObject("stillResult").getInt("iso"))
+    }
+
+    @Test fun interruptedSaveIsNotAssumedLost() {
+        assertNull(captureError(null, true))
+        assertEquals("CAPTURE_ABORTED_BY_LIFECYCLE", captureError("CAPTURE_3", true))
+        assertEquals("CAPTURE_3", captureError("CAPTURE_3", false))
     }
 }

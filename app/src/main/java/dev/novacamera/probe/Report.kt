@@ -26,11 +26,16 @@ internal class CameraAliases {
     }
 }
 
-internal data class LensSample(val physicalId: String?, val zoom: Float?, val focalMm: Float?) {
+internal data class LensSample(val physicalId: String?, val zoom: Float?, val focalMm: Float?,
+    val iso: Int? = null, val exposureNs: Long? = null, val aeIndex: Int? = null
+) {
     fun json() = JSONObject().apply {
         put("activePhysicalId", physicalId ?: JSONObject.NULL)
         put("zoomRatio", zoom ?: JSONObject.NULL)
         put("focalLengthMm", focalMm ?: JSONObject.NULL)
+        field("iso", iso)
+        field("exposureNs", exposureNs)
+        field("aeIndex", aeIndex)
     }
 }
 
@@ -40,7 +45,11 @@ internal data class Run(
     val captureStartedMs: Long? = null,
     val savedMs: Long? = null,
     val error: String? = null,
-    val previewAtPress: LensSample? = null
+    val previewAtPress: LensSample? = null,
+    val stillResult: LensSample? = null,
+    val zoomSample: LensSample? = null,
+    val context: RunContext? = null,
+    val interrupted: Boolean = false
 ) {
     fun json() = JSONObject().apply {
         put("cameraId", camera)
@@ -50,8 +59,26 @@ internal data class Run(
         put("pressToSavedMs", savedMs ?: JSONObject.NULL)
         put("previewObserved", previewMs != null)
         put("previewAtPress", previewAtPress?.json() ?: JSONObject.NULL)
+        field("stillResult", stillResult?.json())
+        field("previewOnZoom", zoomSample?.json())
+        field("context", context?.json())
+        put("lifecycleInterrupted", interrupted)
         put("jpegSaved", savedMs != null)
         put("errorCode", error ?: JSONObject.NULL)
+    }
+}
+
+internal data class RunContext(
+    val mode: String, val resolution: String?, val thermal: Int?, val scanning: Boolean,
+    val requestedZoom: Float?, val viewfinder: String
+) {
+    fun json() = JSONObject().apply {
+        field("captureMode", mode)
+        field("configuredSize", resolution)
+        field("thermalStatus", thermal)
+        field("scanConcurrent", scanning)
+        field("requestedZoom", requestedZoom)
+        field("previewImplementation", viewfinder)
     }
 }
 
@@ -60,7 +87,7 @@ internal data class Inventory(
     val cameras: List<JSONObject>, val scanError: String? = null
 ) {
     fun export(tests: List<Run>): String = JSONObject().apply {
-        put("schemaVersion", 1)
+        put("schemaVersion", 2)
         put("appVersion", BuildConfig.VERSION_NAME)
         put("platform", JSONObject().apply {
             put("api", api)

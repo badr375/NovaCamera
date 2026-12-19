@@ -16,7 +16,9 @@ class ProbeState(app: Application) : AndroidViewModel(app) {
     internal var asked = false
     internal var inReport = false
     internal var pendingSave: String? = null
-    private var scanning = false
+    internal var selectedAlias: String? = null
+    internal var scanning = false
+        private set
     private val worker = Executors.newSingleThreadExecutor()
 
     internal fun scan() {
@@ -33,7 +35,7 @@ class ProbeState(app: Application) : AndroidViewModel(app) {
 
     internal fun record(run: Run) {
         runs.add(run)
-        if (runs.size > 32) runs.removeAt(0)
+        if (runs.size > 128) runs.removeAt(0)
     }
 
     override fun onCleared() { worker.shutdownNow() }

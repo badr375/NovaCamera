@@ -20,4 +20,4 @@ Use GitHub issues for scope, isolated branches and pull requests for changes, au
 
 ## Status
 
-The debug build is implemented on the issue #1 branch. The owner still needs to exercise preview, gallery saving and diagnostics on a physical Galaxy S24. AI features and custom image rendering remain future work.
+The debug build is implemented on the issue #1 branch. The review fixes still need a physical check for lens evidence, gallery orientation and interruption handling. AI features and custom image rendering remain future work.

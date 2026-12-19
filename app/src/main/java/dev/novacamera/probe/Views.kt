@@ -86,6 +86,7 @@ internal class CameraScreen(val context: Context) {
         scaleType = PreviewView.ScaleType.FIT_CENTER
         contentDescription = "Camera preview"
     }
+    val cameras = context.action("Lenses") {}
     val report = context.action("Report") {}
     val message = context.label("Starting camera…", 15, soft).apply {
         gravity = Gravity.CENTER
@@ -108,35 +109,59 @@ internal class CameraScreen(val context: Context) {
     val zoom = context.line(true).apply { gravity = Gravity.CENTER }
     val lens = context.label("", 13, mint, true).apply { gravity = Gravity.CENTER }
 
+    private val frame = FrameLayout(context)
+    private val header = context.line(true)
+    private val footer = context.line()
+    private val panelItems = context.line()
+    private val side = context.scroll(panelItems)
+
+    fun arrange(landscape: Boolean) {
+        root.removeAllViews()
+        panelItems.removeAllViews()
+        root.orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        if (landscape) {
+            root.item(frame, 0, MATCH, 1f)
+            panelItems.item(header)
+            panelItems.item(footer)
+            root.item(side, context.dp(295), MATCH, gap = 12)
+        } else {
+            root.item(header)
+            root.item(frame, MATCH, 0, 1f, 10)
+            root.item(footer)
+        }
+        root.requestApplyInsets()
+    }
+
     init {
         with(context) {
-            root.item(line(true).apply {
-                item(label("NovaCamera", 23, Color.WHITE, true), 0, WRAP, 1f)
-                item(report, WRAP)
-            })
+            header.item(label("Nova", 23, Color.WHITE, true), 0, WRAP, 1f)
+            header.item(cameras, WRAP)
+            header.item(report, WRAP, gap = 6)
             prompt.item(help)
             prompt.item(retry, WRAP, gap = 14)
             prompt.item(settings, WRAP, gap = 8)
             promptContainer.visibility = View.GONE
-            root.item(FrameLayout(context).apply {
+            frame.apply {
                 background = shape(Color.BLACK, 20)
                 clipToOutline = true
                 addView(preview, MATCH, MATCH)
                 addView(promptContainer, MATCH, MATCH)
-            }, MATCH, 0, 1f, 12)
-            root.item(lens, gap = 8)
-            root.item(zoom, gap = 6)
-            root.item(message, gap = 6)
+            }
+            footer.item(lens, gap = 8)
+            footer.item(zoom, gap = 6)
+            footer.item(message, gap = 6)
             val ring = FrameLayout(context).apply {
                 background = shape(ink, 60).apply { setStroke(dp(2), mint) }
                 addView(shutter, MATCH, MATCH)
             }
-            root.item(line(true).apply {
+            footer.item(line(true).apply {
                 item(view, 0, WRAP, 1f)
                 item(ring, dp(78), dp(78), gap = 16)
                 item(flip, 0, WRAP, 1f, 16)
             }, gap = 12)
         }
+        arrange(context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+        cameras.enabledWhen(false)
         shutter.enabledWhen(false)
         view.enabledWhen(false)
         flip.enabledWhen(false)

@@ -2,12 +2,13 @@
 
 Updated 2026-12-19 by Astra on `astra/issue-1-device-probe`. See [issue #1](https://github.com/badr375/NovaCamera/issues/1), [PR #2](https://github.com/badr375/NovaCamera/pull/2) and the [test guide](M0.md).
 
-## Checkpoint
+## Review candidate 0.1.1
 
-- Application and tests at `8e98b0f44a10d0c9b345b2a4242cf9063aada4f3`. Check PR #2 for the latest documentation revision and CI status. The branch is unmerged.
-- Local Gradle wrapper build with SDK 36, Build Tools 35.0.0 and JDK 21 passed testDebugUnitTest, lintDebug and assembleDebug. Seven unit and three Robolectric API 35 tests passed. Lint reported zero errors and 17 warnings on the development machine, chiefly dependencies, hardcoded English messages, KTX and backup guidance.
-- CI run [50505028941](https://github.com/badr375/NovaCamera/actions/runs/50505028941) failed to find sdkmanager on PATH. Fixed in d8bb7fa. [50505111678](https://github.com/badr375/NovaCamera/actions/runs/50505111678) passed and uploaded the first artifact. Run the current PR checks for subsequent changes.
-- The repository was public during development. Keep reports, sample photos, device logs, private keys and account data out of Git. No device observations are claimed. Never assume a repository is private.
+- Branch `astra/issue-1-device-probe` on PR #2. First review checkpoint `500fa22` passed [GitHub Actions](https://github.com/badr375/NovaCamera/actions/runs/50507360060). Check the PR for the current head and artifact.
+- This revision passed local testDebugUnitTest (12 JVM and four Robolectric tests), lintDebug (zero errors, 11 warnings), and assembleDebug. Gradle resolves and verifies the API 35 test runtime before the tests. The Actions workflow also handles PRs stacked on this branch.
+- Addressed both reviews with individual metadata reads, status distinctions, additional image pipeline keys, an explicit lens picker, zoom observations, correlated still evidence, timing context, orientation handling and recoverable error paths. Version 2 of the report keeps unverified evidence null. See [field test](M0.md).
+- Open risks include vendor callbacks, rotation, capture interruption and file orientation. Recheck the modified flows on hardware. The debug key changes with each fresh runner. Compile SDK 37 and native extension capture are separate evaluations.
+- No device data or private photos on GitHub. No merge or release without owner approval.
 
 ## Review decisions
 
@@ -17,6 +18,4 @@ JPEG is the baseline. Keep CameraX for routine use if device evidence supports i
 
 ## Next action
 
-1. Claude can review lifecycle, partial metadata, report redaction and the CI logs on PR #2. Keep reviews and fixes scoped. Inspect PR head and outstanding comments before resuming.
-2. The owner should run [the S24 checklist](M0.md) privately, including permission denial, both facings, capture and gallery orientation, lifecycle recovery, report review and export. No physical device or camera stream was attached to the build host.
-3. Record only non-sensitive conclusions with owner approval. Keep the issue open until real-device results and owner sign-off. No auto-merge or public release. AI handover remains manual through commits and PRs.
+Claude should check #2 for the exact commit, independently review frame matching and the lifecycle regression checks. The owner can validate these changes in the M1 build stacked on this branch. Keep #1 open until the regression evidence and approval are in. Coordinate through #3 for M1. Do not merge M1 into this branch. Retarget it after M0 lands.

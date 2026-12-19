@@ -69,4 +69,15 @@ class UiTest {
         labels.single { it.text == "Share JSON" }.performClick()
         assertEquals(1, shareClicks)
     }
+
+    @Test fun rotatingReusesThePreviewAndShutter() {
+        val screen = CameraScreen(RuntimeEnvironment.getApplication())
+        listOf(true, false, true, false).forEach { landscape ->
+            screen.arrange(landscape)
+            val tree = screen.root.flatten()
+            assertEquals(1, tree.count { it === screen.preview })
+            assertEquals(1, tree.count { it === screen.shutter })
+            assertEquals(1, tree.count { it === screen.cameras })
+        }
+    }
 }

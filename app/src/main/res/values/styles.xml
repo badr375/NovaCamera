@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Nova" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0C1012</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#B3F8D1</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

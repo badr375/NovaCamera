@@ -1,0 +1,41 @@
+name: S24 diagnostic
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare SDK
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Test, lint and assemble
+        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Check signature and package
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk NovaCamera-M0.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose NovaCamera-M0.apk
+          sha256sum NovaCamera-M0.apk | tee NovaCamera-M0.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NovaCamera-M0
+          path: |
+            NovaCamera-M0.apk
+            NovaCamera-M0.sha256
+          if-no-files-found: error
+          retention-days: 14

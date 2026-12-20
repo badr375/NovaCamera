@@ -224,6 +224,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         trackingFace = false
         observation = null
         analysisAt = 0L
+        analysisCount = 0
         faceOverlay.show(emptyList())
         when (status) {
             CameraEngine.Status.Opening -> shutter.isEnabled = false
@@ -260,6 +261,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
 
     private var trackingFace = false
     private var analysisAt = 0L
+    private var analysisCount = 0
     private var observation: Observation? = null
     private var guideState = "attente du flux"
     private var decisionAt = 0L
@@ -286,6 +288,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     }
 
     override fun onAnalysis(observation: Observation) {
+        analysisCount++
         analysisAt = SystemClock.elapsedRealtime()
         this.observation = observation
         if (trackingFace && analysisAt - facesAt < 700) return
@@ -317,20 +320,23 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         composition.show(guide, title)
     }
 
-    private fun labGuide(): String {
+    private fun labGuide(): DirectorReading {
         val now = SystemClock.elapsedRealtime()
-        val stream = when {
-            engine.current?.analysisBound != true -> "flux grille absent"
-            analysisAt == 0L -> "grille sans résultat"
-            now - analysisAt > 950 -> "grille interrompue"
-            else -> "grille active"
-        }
+        val info = engine.current
+        val stream = gridStatus(info?.analysisBound, info?.config?.mode?.let { it.isStill && it.vendorExtension == null } == true,
+            analysisCount, now - analysisAt)
         val gate = when {
             !prefs.getBoolean("director", true) -> "désactivé"
-            now - decisionAt > 950 -> "données expirées ($guideState)"
+            decisionAt == 0L || guideState == "réinitialisé" -> "aucune décision"
+            now - decisionAt > 950 -> "décision expirée ($guideState)"
             else -> guideState
         }
-        return "Director · $stream · $gate · ${composition.drawState}"
+        val source = info?.config?.let {
+            val side = if (it.front) "avant" else "arrière"
+            "${it.mode.label} $side ${zoomLabel(zoomRatio)}"
+        } ?: "—"
+        val state = if (engine.ready) "viseur actif" else "viseur non prêt"
+        return DirectorReading(now, "$source · $state · $stream · $gate · ${composition.drawState}")
     }
 
     override fun onScene(stats: SceneStats) {
@@ -745,7 +751,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
 
     // ---- Settings & lab -------------------------------------------------------------------
 
-    private fun showSettings() {
+    private fun showSettings(before: DirectorReading = labGuide()) {
         val info = engine.current
         val items = mutableListOf<Pair<String, () -> Unit>>()
         val cap = CaptureMode.parse(prefs.getString("capture", null))
@@ -753,23 +759,29 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
             val modes = info?.captureModes ?: listOf(CaptureMode.FAST, CaptureMode.QUALITY)
             reopen { putString("capture", modes[(modes.indexOf(cap) + 1).mod(modes.size)].name) }
         }
-        items += "Grid: ${onOff("grid", false)}" to { toggle("grid", false) }
-        items += "Level: ${onOff("level", true)}" to { toggle("level", true) }
-        items += "AI Director: ${onOff("director", true)}" to { toggle("director", true) }
-        items += "Camera lab (measurements & diagnostics)" to { showLab() }
+        items += "Grid: ${onOff("grid", false)}" to { toggle("grid", false, before) }
+        items += "Level: ${onOff("level", true)}" to { toggle("level", true, before) }
+        items += "AI Director: ${onOff("director", true)}" to { toggle("director", true, before) }
+        items += "Camera lab (measurements & diagnostics)" to { showLab(before) }
         android.app.AlertDialog.Builder(this).setTitle("NovaCamera")
             .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
             .setPositiveButton("Done", null).show()
     }
 
     private fun onOff(key: String, def: Boolean) = if (prefs.getBoolean(key, def)) "On" else "Off"
-    private fun toggle(key: String, def: Boolean) {
-        prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply(); applyPrefsToUi(); showSettings()
+    private fun toggle(key: String, def: Boolean, before: DirectorReading) {
+        prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply(); applyPrefsToUi(); showSettings(before)
     }
 
-    private fun showLab() {
+    private fun showLab(before: DirectorReading) {
+        val entry = labGuide()
         val text = buildString {
-            appendLine(labGuide())
+            appendLine("Director · avant réglages")
+            appendLine(before.text)
+            appendLine()
+            appendLine("Director · ouverture Lab (+${entry.at - before.at} ms)")
+            appendLine(entry.text)
+            appendLine()
             engine.current?.let { i ->
                 appendLine("Camera ${i.cameraId} · ${i.config.mode.label} · ${i.config.capture.label}")
                 appendLine("Ultra HDR ${if (i.ultraHdr) "on" else "off"} · faces ${if (i.faceDetection) "on" else "off"} · instant ${i.instant}")

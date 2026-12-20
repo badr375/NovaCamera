@@ -1,3 +1,15 @@
+# 0.5.3 · Director diagnostics at Settings entry
+
+Issue #10 and PR #11 on `astra/director-live-framing`. Check the PR for test evidence. No merge.
+
+Settings and Camera Lab are dialogs in CameraActivity. Neither directly unbinds the use cases nor resets the guide. The previous display mixed a missing session with unbound analysis. The 950 ms age check could also label a reset as an expired decision. In Photo, the existing bind retry can remove ImageAnalysis while leaving preview and capture available. The trigger for any particular device remains unknown.
+
+The first Settings tap now freezes a text reading in the menu callback. Lab displays it above a second reading with elapsed time. Comparison covers session availability, analysis binding, observations since the most recent camera status, guide gate and draw state. No files, frames, location or persistent history. Only the separate Diagnostics button launches another activity. Capture and HDR paths unchanged.
+
+One physical check: aim rear Photo at 1× at one contrasting object for two seconds, open Settings, wait two seconds and enter Camera Lab. Compare the two Director readings. Keep device output private.
+
+---
+
 # 0.5.2 · Director diagnostics and one-action guidance
 
 Issue #10, PR #11, branch `astra/director-live-framing`, continuing 182c802. See the PR for the exact build and tests. Do not merge without owner approval.

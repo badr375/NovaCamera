@@ -48,6 +48,18 @@ internal object Framing {
         val h = island.maxOf { it / cols } - island.minOf { it / cols } + 1
         if (minOf(w, h) < 2 || max(w, h) > 2 * minOf(w, h) || island.size < .72f * w * h) return null
         if (w / (cols * (right - left)) > .44f || h / (rows * (bottom - top)) > .44f) return null
+        // A tight bounding box can still contain two unrelated, separated objects.
+        val remaining = island.toMutableSet()
+        val queue = ArrayDeque<Int>()
+        queue.add(remaining.first())
+        remaining.remove(queue.first())
+        while (queue.isNotEmpty()) {
+            val i = queue.removeFirst()
+            for (j in intArrayOf(i - 1, i + 1, i - cols, i + cols)) {
+                if (abs(j % cols - i % cols) <= 1 && remaining.remove(j)) queue.add(j)
+            }
+        }
+        if (remaining.isNotEmpty()) return null
         return project(island.map { x(it) }.average().toFloat(), island.map { y(it) }.average().toFloat(), degrees, mirror)
     }
 }
@@ -61,6 +73,7 @@ internal class FrameLock {
     fun reset() { anchor = null; count = 0 }
 
     fun update(point: Aim?, zoom: Float, maxZoom: Float, now: Long): Guide? {
+        if (!zoom.isFinite() || !maxZoom.isFinite()) { reset(); return null }
         val target = (zoom * 1.6f * 10).roundToInt() / 10f
         if (point == null || zoom !in .5f..2f || target > maxZoom || target > 3f ||
             point.x !in .24f..0.76f || point.y !in .24f..0.76f) {

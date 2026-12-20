@@ -1,3 +1,19 @@
+# NovaCamera 0.5.1 · Director framing
+
+2026-12-20 · [#10](https://github.com/badr375/NovaCamera/issues/10) · [PR #11](https://github.com/badr375/NovaCamera/pull/11) · `astra/director-live-framing` from main `2af7002`. No merge. Follow the PR head for CI status and the signed debug artifact.
+
+Photo and Social reuse HAL faces and the existing analysis grid. The display layer uses CameraX sensor-to-view mapping for faces and the shared ViewPort crop, image rotation and front reflection for the grid. Only a single face of moderate size or an isolated contrast region qualifies. A region can be a background object. This is a geometric heuristic with no model or new stream. When the device drops the analysis stream, only face guidance is possible.
+
+Three consistent samples establish a lock. A miss cancels it and missing updates expire after 650 ms. The outline previews a tighter composition. Manually aim at its centre and zoom to the indicated ratio. A zoom alone crops around the current centre. HDR Auto appears only when the session and scene support it. No camera command or change to HDR processing comes from this overlay.
+
+Local Kotlin/JUnit checks passed for projection, crop bounds, jitter, loss, competing regions and zoom limits. CI also exercises the Android matrix test. Before approval on the S24:
+
+1. Try one face, then two faces and a blank wall. Check that a lost target clears. Try one contrasting object on a plain surface.
+2. Check front and rear alignment in all ratios. Change zoom manually, switch modes and disable Director. Check focus gestures and the lack of automatic camera changes.
+3. Compare matched backlit Photo shots with 0.5. Inspect HDR in Gallery and confirm that saved photos contain no guide. Keep all device data private.
+
+---
+
 # NovaCamera handover
 
 Updated 2026-12-19 by Astra on `astra/issue-1-device-probe`. See [issue #1](https://github.com/badr375/NovaCamera/issues/1), [PR #2](https://github.com/badr375/NovaCamera/pull/2) and the [test guide](M0.md).

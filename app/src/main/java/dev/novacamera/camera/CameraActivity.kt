@@ -221,6 +221,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
 
     override fun onStatus(status: CameraEngine.Status) {
         clearFrame()
+        faceOverlay.show(emptyList())
         when (status) {
             CameraEngine.Status.Opening -> shutter.isEnabled = false
             is CameraEngine.Status.Ready -> {
@@ -252,6 +253,14 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
 
     override fun onFaces(faces: List<RectF>) {
         lastFaces = faces
+    }
+
+    override fun onPreviewFaces(faces: List<RectF>?) {
+        if (faces == null) {
+            faceOverlay.show(emptyList())
+            clearFrame()
+            return
+        }
         facesAt = SystemClock.elapsedRealtime()
         if (faces.isNotEmpty()) {
             if (!trackingFace) clearFrame()
@@ -283,7 +292,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         if (session == null || !prefs.getBoolean("director", true) ||
             session.config.mode !in CameraEngine.HDR_MODES || !shutter.isEnabled ||
             !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) ||
-            lastDecision?.guidance in listOf(Guidance.TOO_CLOSE, Guidance.LOW_LIGHT, Guidance.HOLD_STILL,
+            lastDecision?.guidance in listOf(Guidance.LEVEL, Guidance.TOO_CLOSE, Guidance.LOW_LIGHT, Guidance.HOLD_STILL,
                 Guidance.HEADROOM, Guidance.EDGE, Guidance.MOVE_CLOSER)) {
             clearFrame()
             return

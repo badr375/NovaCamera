@@ -94,4 +94,18 @@ class DirectorTest {
         val d = Debounce<Int>(3)
         assertNull(d.update(1)); assertNull(d.update(1)); assertEquals(1, d.update(1)); assertEquals(1, d.update(2))
     }
+
+    @Test fun previewFaceUsesActualTransformExactlyOnce() {
+        // A mirrored, horizontally cropped preview. Preserve the scene input.
+        val m = android.graphics.Matrix().apply {
+            setValues(floatArrayOf(-.2f, 0f, 700f, 0f, .2f, 0f, 0f, 0f, 1f))
+        }
+        val original = RectF(1000f, 600f, 1600f, 1200f)
+        val f = previewFace(original, m, 600, 600)
+        assertEquals(380f / 600, f.left, .001f)
+        assertEquals(500f / 600, f.right, .001f)
+        assertEquals(.2f, f.top, .001f)
+        assertEquals(.4f, f.bottom, .001f)
+        assertEquals(1000f, original.left, .001f)
+    }
 }

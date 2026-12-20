@@ -72,6 +72,7 @@ class CameraEngine(
         fun onZoom(ratio: Float, min: Float, max: Float)
         fun onLens(sample: LensSample)
         fun onFaces(faces: List<RectF>) {}
+        fun onPreviewFaces(faces: List<RectF>?) {}
         fun onScene(stats: SceneStats) {}
         fun onFramingPoint(point: Aim?) {}
         fun onRecording(state: RecordingState) {}
@@ -320,9 +321,24 @@ class CameraEngine(
 
     private fun deliverFaces(list: List<Rect>, crop: Rect?, front: Boolean, gen: Long) {
         val cropRect = crop ?: return
-        val aspect = viewFinder.width.toFloat() / viewFinder.height.coerceAtLeast(1)
-        val mapped = list.map { faceToView(RectF(it), RectF(cropRect), sensorOrientation, front, if (aspect > 0f) aspect else 0.75f) }
-        main.execute { if (gen == generation) callbacks.onFaces(mapped) }
+        val at = SystemClock.elapsedRealtime()
+        main.execute {
+            if (gen != generation) return@execute
+            val w = viewFinder.width
+            val h = viewFinder.height
+            val aspect = w.toFloat() / h.coerceAtLeast(1)
+            // Preserve the original scene/HDR inputs independently of display geometry.
+            callbacks.onFaces(list.map {
+                faceToView(RectF(it), RectF(cropRect), sensorOrientation, front, if (aspect > 0f) aspect else 0.75f)
+            })
+            val transform = viewFinder.sensorToViewTransform
+            val visible = when {
+                list.isEmpty() -> emptyList()
+                transform == null || w <= 0 || h <= 0 || SystemClock.elapsedRealtime() - at > 350 -> null
+                else -> list.map { previewFace(RectF(it), transform, w, h) }
+            }
+            callbacks.onPreviewFaces(visible)
+        }
     }
 
     /** Coarse luma/chroma grid of the analysis stream, ~4 times per second. */
@@ -590,4 +606,11 @@ class CameraEngine(
             else -> Triple(g, cols, rows)
         }
     }
+}
+
+/** CameraX already includes the preview crop, display rotation and selfie reflection. */
+internal fun previewFace(sensor: RectF, transform: android.graphics.Matrix, w: Int, h: Int): RectF {
+    val box = RectF()
+    transform.mapRect(box, sensor)
+    return RectF(box.left / w, box.top / h, box.right / w, box.bottom / h)
 }

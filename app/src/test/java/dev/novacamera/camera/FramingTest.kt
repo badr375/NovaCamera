@@ -28,6 +28,9 @@ class FramingTest {
         assertNull(detect())
         for (y in 4..6) for (x in listOf(3, 4, 5, 10, 11, 12)) g[y * 16 + x] = 182f
         assertNull(detect())
+        g.fill(95f)
+        for (y in 4..6) for (x in listOf(5, 6, 8, 9)) g[y * 16 + x] = 170f
+        assertNull(detect()) // two nearby regions, 80% bounding box fill
         assertNull(Framing.isolated(g, 16, 12, 0f, 0f, 0f, 1f, 0, true))
     }
 

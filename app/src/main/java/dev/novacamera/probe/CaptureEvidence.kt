@@ -65,6 +65,8 @@ internal class StillWindow {
 
 internal class CaptureEvidence(
     private val aliases: CameraAliases,
+    /** Optional: HAL face rectangles (sensor active-array coordinates) and the crop region. */
+    private val faces: ((List<android.graphics.Rect>, android.graphics.Rect?) -> Unit)? = null,
     private val preview: (LensSample, Long) -> Unit
 ) : CameraCaptureSession.CaptureCallback() {
     val still = StillWindow()
@@ -98,7 +100,13 @@ internal class CaptureEvidence(
             attempt { result[CaptureResult.LENS_FOCUS_DISTANCE]?.takeIf { it.isFinite() } },
             attempt { result[CaptureResult.SENSOR_TIMESTAMP] }
         )
-        if (isStill) still.completed(result.frameNumber, sample) else preview(sample, now)
+        if (isStill) still.completed(result.frameNumber, sample) else {
+            preview(sample, now)
+            if (faces != null) {
+                val list = attempt { result[CaptureResult.STATISTICS_FACES]?.filter { it.score >= 30 }?.map { it.bounds } }
+                if (list != null) faces.invoke(list, attempt { result[CaptureResult.SCALER_CROP_REGION] })
+            }
+        }
     }
 }
 

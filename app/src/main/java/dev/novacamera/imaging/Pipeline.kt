@@ -38,7 +38,12 @@ data class RenderParams(
     val detail: Float = 1.5f,
     /** Fine-detail gain above the noise floor (noise-adaptive sharpening). 0 = off. */
     val sharpen: Float = 0.35f,
-    val lumaDenoise: Float = 0.5f,
+    /** Benchmarked in ADR-004: full-strength luma with k = 4 is best across low and high ISO. */
+    val lumaDenoise: Float = 1.0f,
+    /** Luma guided-filter regulariser in units of the noise variance (eps = k·σ²). */
+    val denoiseK: Float = 4f,
+    /** Chroma regulariser in units of the half-resolution chroma noise variance. */
+    val chromaK: Float = 1f,
     val chromaDenoise: Float = 1.0f,
     val saturation: Float = 1.3f,
     /** Global contrast: slope of log-luminance around the key before the filmic curve. 1 = neutral. */
@@ -62,10 +67,10 @@ class Rendered(val width: Int, val height: Int, val argb: IntArray, val timingsM
  * base/detail split avoids halos); the OETF is applied last.
  */
 object RawPipeline {
-    /** Tile edge and overlap (≥ the largest filter footprint: chroma guided filter r=4 at ½ res ≈ 10 px, plus demosaic 2 px). */
+    /** Tile edge and overlap. The chroma guided filter (r = 4 at ½ resolution, two box passes) reaches 16 px; demosaic adds 2. */
     private const val TAU2 = 0.25f * 0.25f
     const val TILE = 512
-    const val OVERLAP = 24
+    const val OVERLAP = 40
 
     /**
      * Scene-wide decisions computed once at low resolution: exposure gain, the large-scale
@@ -202,16 +207,20 @@ object RawPipeline {
         val mean = meanY
         val varY = noise.variance(mean) * 0.375f // Var of (R+2G+B)/4 for i.i.d. channels = 6/16 σ²
         val yOut = if (p.lumaDenoise > 0f) {
-            val f = guidedFilter(y, y, 2, varY * 2f)
+            val f = wienerRestore(y, guidedFilter(y, y, 2, varY * p.denoiseK), varY)
             Plane(w, h, FloatArray(count) { y.data[it] + p.lumaDenoise * (f.data[it] - y.data[it]) })
         } else y
         var cc1 = c1; var cc2 = c2
         if (p.chromaDenoise > 0f) {
-            val varC = noise.variance(mean) * 2f // Var(R−G) for i.i.d. channels
+            // Var(R−G) = 2σ² for i.i.d. channels; 2×2 averaging at half resolution divides by 4.
+            val varC = noise.variance(mean) * 2f / 4f * p.chromaK
             // Work at half resolution: chroma noise energy is concentrated at low frequencies.
             val yd = downsample(y, 2)
-            val f1 = upsample(guidedFilter(yd, downsample(c1, 2), 4, varC), w, h)
-            val f2 = upsample(guidedFilter(yd, downsample(c2, 2), 4, varC), w, h)
+            // Guided smoothing at half resolution, then Wiener restoration at full resolution
+            // (full-res chroma noise variance 2σ²) so real colour texture survives.
+            val nC = noise.variance(mean) * 2f * p.chromaK
+            val f1 = wienerRestore(c1, upsample(guidedFilter(yd, downsample(c1, 2), 4, varC), w, h), nC)
+            val f2 = wienerRestore(c2, upsample(guidedFilter(yd, downsample(c2, 2), 4, varC), w, h), nC)
             cc1 = Plane(w, h, FloatArray(count) { c1.data[it] + p.chromaDenoise * (f1.data[it] - c1.data[it]) })
             cc2 = Plane(w, h, FloatArray(count) { c2.data[it] + p.chromaDenoise * (f2.data[it] - c2.data[it]) })
         }

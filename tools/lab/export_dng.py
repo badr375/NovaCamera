@@ -30,7 +30,7 @@ def bin2(mosaic):
             out[dy::2, dx::2] = avg
     return np.round(out).astype(np.uint16)
 
-def export(dng, out, shading=None, scale=1):
+def export(dng, out, shading=None, scale=1, sim_noise=None):
     t = tags(dng)
     with rawpy.imread(dng) as r:
         mosaic = r.raw_image_visible.astype(np.uint16)
@@ -59,11 +59,26 @@ def export(dng, out, shading=None, scale=1):
     if shading:
         m = tifffile.imread(shading).astype(np.float32)  # rows x cols x 4 [R, Gr, Gb, B]
         meta["shading"] = {"rows": int(m.shape[0]), "columns": int(m.shape[1]), "gains": m.flatten().tolist()}
+    if sim_noise:
+        # Simulate a noisier capture of the same scene: Poisson-Gaussian noise added in normalised
+        # units on top of the (nearly clean) merged mosaic, then re-quantised to the container.
+        S, O = sim_noise
+        black_arr = np.array(black[:4], np.float64).reshape(2, 2)
+        bl = np.tile(black_arr, (mosaic.shape[0] // 2 + 1, mosaic.shape[1] // 2 + 1))[:mosaic.shape[0], :mosaic.shape[1]]
+        rng_ = white - bl
+        x = np.clip((mosaic - bl) / rng_, 0, None)
+        rng = np.random.default_rng(1234)
+        noisy = rng.poisson(x / S) * S + rng.normal(0, np.sqrt(O), x.shape)
+        mosaic = np.clip(np.round(noisy * rng_ + bl), 0, 65535).astype(np.uint16)
+        meta["noise"] = [S, O]
+        meta["simulated"] = {"S": S, "O": O}
     mosaic.astype("<u2").tofile(out + ".bin")
     json.dump(meta, open(out + ".json", "w"))
     return meta
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    m = export(args[0], args[1], args[2] if len(args) > 2 and args[2] != "-" else None, 2 if "--half" in sys.argv else 1)
+    sim = next((a.split("=")[1] for a in sys.argv if a.startswith("--sim=")), None)
+    m = export(args[0], args[1], args[2] if len(args) > 2 and args[2] != "-" else None, 2 if "--half" in sys.argv else 1,
+               tuple(float(v) for v in sim.split(",")) if sim else None)
     print({k: v for k, v in m.items() if k != "shading"})

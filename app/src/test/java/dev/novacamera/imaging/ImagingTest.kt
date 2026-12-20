@@ -259,6 +259,20 @@ class ImagingTest {
         for (i in 0..8) assertEquals(if (i % 4 == 0) 1.0 else 0.0, id.m[i], 1e-9)
     }
 
+    @Test fun wienerRestoreKeepsDetailAndRemovesNoise() {
+        val w = 96; val h = 64; val rnd = Random(9)
+        val sigma = 0.05f
+        // Left: flat + noise (residual should be discarded). Right: strong texture (kept).
+        val clean = Plane(w, h, FloatArray(w * h) { i -> val x = i % w; if (x < w / 2) 0.5f else 0.5f + 0.3f * sin(x * 1.3).toFloat() })
+        val noisy = Plane(w, h, FloatArray(w * h) { clean.data[it] + sigma * rnd.nextGaussian().toFloat() })
+        val smooth = boxMean(noisy, 3)
+        val out = wienerRestore(noisy, smooth, sigma * sigma)
+        fun err(p: Plane, xs: IntRange) = sqrt((4 until h - 4).flatMap { y -> xs.map { x -> (p[x, y] - clean[x, y]).let { it * it } } }.average())
+        val flat = 6 until w / 2 - 6; val tex = w / 2 + 6 until w - 6
+        assertTrue("flat area denoised", err(out, flat) < 0.6 * err(noisy, flat))
+        assertTrue("texture restored vs plain smoothing: ${err(out, tex)} vs ${err(smooth, tex)}", err(out, tex) < 0.5 * err(smooth, tex))
+    }
+
     @Test fun tilingDoesNotChangeTheResult() {
         // Same frame rendered as one tile and as 32-px tiles: interiors must match closely.
         // (Chroma denoise works at half resolution, so tiny differences near seams are allowed.)

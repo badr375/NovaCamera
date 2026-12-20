@@ -128,3 +128,20 @@ fun upsample(src: Plane, w: Int, h: Int): Plane {
     }
     return out
 }
+
+/**
+ * Local Wiener (Lee) shrinkage of the detail that a smoother removed. With r = src − smooth and
+ * local residual variance v (box window), the MMSE gain for signal-plus-white-noise is
+ * g = max(0, v − n)/v: where the residual is explained by noise (v ≈ n) it is discarded, where it
+ * carries real structure (v ≫ n) it is restored. n is the noise variance of src at this scale.
+ */
+fun wienerRestore(src: Plane, smooth: Plane, noiseVar: Float, radius: Int = 2): Plane {
+    val n = src.data.size
+    val r = Plane(src.width, src.height, FloatArray(n) { src.data[it] - smooth.data[it] })
+    val v = boxMean(Plane(src.width, src.height, FloatArray(n) { r.data[it] * r.data[it] }), radius)
+    return Plane(src.width, src.height, FloatArray(n) {
+        val vi = v.data[it]
+        val g = if (vi > 1e-12f) ((vi - noiseVar) / vi).coerceIn(0f, 1f) else 0f
+        smooth.data[it] + g * r.data[it]
+    })
+}

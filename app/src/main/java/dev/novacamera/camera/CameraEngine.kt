@@ -73,6 +73,7 @@ class CameraEngine(
         fun onLens(sample: LensSample)
         fun onFaces(faces: List<RectF>) {}
         fun onScene(stats: SceneStats) {}
+        fun onFramingPoint(point: Aim?) {}
         fun onRecording(state: RecordingState) {}
     }
 
@@ -275,7 +276,7 @@ class CameraEngine(
                         .setResolutionStrategy(ResolutionStrategy(android.util.Size(320, 240), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
                         .build())
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-                analysis.setAnalyzer(analysisExecutor, SceneAnalyzer(gen))
+                analysis.setAnalyzer(analysisExecutor, SceneAnalyzer(gen, config.front, viewFinder.viewPort != null))
                 useCases += analysis
             }
         }
@@ -325,7 +326,7 @@ class CameraEngine(
     }
 
     /** Coarse luma/chroma grid of the analysis stream, ~4 times per second. */
-    private inner class SceneAnalyzer(private val gen: Long) : ImageAnalysis.Analyzer {
+    private inner class SceneAnalyzer(private val gen: Long, private val mirror: Boolean, private val sharedViewport: Boolean) : ImageAnalysis.Analyzer {
         private var next = 0L
         override fun analyze(image: ImageProxy) {
             try {
@@ -361,7 +362,17 @@ class CameraEngine(
                 val cbU = rotateGrid(cb, cols, rows, image.imageInfo.rotationDegrees)
                 val crU = rotateGrid(cr, cols, rows, image.imageInfo.rotationDegrees)
                 val stats = SceneStats.fromGrid(upright.first, upright.second, upright.third, cbU.first, crU.first)
-                main.execute { if (gen == generation) callbacks.onScene(stats) }
+                val aim = if (!sharedViewport) null else runCatching {
+                    val crop = image.cropRect
+                    Framing.isolated(luma, cols, rows, crop.left.toFloat() / w, crop.top.toFloat() / h,
+                        crop.right.toFloat() / w, crop.bottom.toFloat() / h, image.imageInfo.rotationDegrees, mirror)
+                }.getOrNull()
+                main.execute {
+                    if (gen == generation) {
+                        callbacks.onScene(stats)
+                        callbacks.onFramingPoint(if (SystemClock.elapsedRealtime() - now < 450) aim else null)
+                    }
+                }
             } catch (_: Exception) {
             } finally {
                 image.close()

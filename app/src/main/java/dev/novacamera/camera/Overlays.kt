@@ -93,3 +93,45 @@ internal fun animateFloat(from: Float, to: Float, ms: Long, onUpdate: (Float) ->
 
 /** Tint for chips/text. */
 internal fun alphaColor(c: Int, a: Float) = Color.argb((a * 255).toInt(), Color.red(c), Color.green(c), Color.blue(c))
+
+/** Sibling of the PreviewView. Coordinates are local to the same AspectFrame. */
+internal class CompositionOverlay(context: Context) : View(context) {
+    private val unit = resources.displayMetrics.density
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.25f * unit
+        color = Nova.MINT
+        setShadowLayer(3 * unit, 0f, unit, Color.BLACK)
+    }
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC101618.toInt() }
+    private val type = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 13 * unit
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+    }
+    private var guide: Guide? = null
+    private var label = ""
+    private val expire = Runnable { show(null) }
+
+    fun show(next: Guide?, text: String = "") {
+        removeCallbacks(expire)
+        if (next != null) postDelayed(expire, 650)
+        if (next == guide && text == label) return
+        guide = next
+        label = text
+        contentDescription = text.ifEmpty { null }
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val g = guide ?: return
+        val (l, t, r, b) = g.bounds(width, height)
+        val half = type.measureText(label) / 2 + 10 * unit
+        if (width < 2 * half || height < 100 * unit) return
+        val cx = ((l + r) / 2).coerceIn(half, width - half)
+        val cy = if (t > 62 * unit) t - 17 * unit else t + 18 * unit
+        canvas.drawRoundRect(l, t, r, b, 10 * unit, 10 * unit, line)
+        canvas.drawRoundRect(cx - half, cy - 13 * unit, cx + half, cy + 13 * unit, 13 * unit, 13 * unit, ink)
+        canvas.drawText(label, cx, cy - (type.ascent() + type.descent()) / 2, type)
+    }
+}

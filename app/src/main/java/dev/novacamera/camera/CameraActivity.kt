@@ -78,6 +78,10 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     private lateinit var ring: FocusRing
     private lateinit var grid: GridOverlay
     private lateinit var levelView: LevelView
+    private lateinit var composition: CompositionOverlay
+    private val frameLock = FrameLock()
+    private var facesAt = 0L
+    private var observedZoom = 0f
     private lateinit var faceOverlay: FaceOverlay
     private lateinit var shutter: ShutterButton
     private lateinit var thumb: ImageView
@@ -169,6 +173,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     }
 
     override fun onStop() {
+        clearFrame()
         orientation.disable()
         sensors?.unregisterListener(this)
         cancelCountdown()
@@ -215,6 +220,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     // ---- Engine callbacks ------------------------------------------------------------------
 
     override fun onStatus(status: CameraEngine.Status) {
+        clearFrame()
         when (status) {
             CameraEngine.Status.Opening -> shutter.isEnabled = false
             is CameraEngine.Status.Ready -> {
@@ -230,6 +236,8 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     }
 
     override fun onZoom(ratio: Float, min: Float, max: Float) {
+        if (ratio != observedZoom) clearFrame()
+        observedZoom = ratio
         zoomRatio = ratio
         if (zoomRange.start != min || zoomRange.endInclusive != max) {
             zoomRange = min..max; presets = zoomPresets(min, max); buildZoomRow()
@@ -244,7 +252,50 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
 
     override fun onFaces(faces: List<RectF>) {
         lastFaces = faces
+        facesAt = SystemClock.elapsedRealtime()
+        if (faces.isNotEmpty()) {
+            if (!trackingFace) clearFrame()
+            val f = faces.singleOrNull()
+            val p = if (f != null && f.width() in .09f..0.32f && f.height() in .09f..0.34f)
+                Aim(f.centerX(), f.centerY() + .07f) else null
+            suggest(p)
+        } else if (trackingFace) clearFrame()
+        trackingFace = faces.isNotEmpty()
         if (prefs.getBoolean("director", true)) faceOverlay.show(faces)
+    }
+
+    private var trackingFace = false
+
+    private fun clearFrame() {
+        frameLock.reset()
+        composition.show(null)
+        trackingFace = false
+    }
+
+    override fun onFramingPoint(point: Aim?) {
+        if (trackingFace && SystemClock.elapsedRealtime() - facesAt < 500) return
+        if (trackingFace) clearFrame()
+        suggest(point)
+    }
+
+    private fun suggest(point: Aim?) {
+        val session = engine.current
+        if (session == null || !prefs.getBoolean("director", true) ||
+            session.config.mode !in CameraEngine.HDR_MODES || !shutter.isEnabled ||
+            !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) ||
+            lastDecision?.guidance in listOf(Guidance.TOO_CLOSE, Guidance.LOW_LIGHT, Guidance.HOLD_STILL,
+                Guidance.HEADROOM, Guidance.EDGE, Guidance.MOVE_CLOSER)) {
+            clearFrame()
+            return
+        }
+        val guide = frameLock.update(point, zoomRatio, zoomRange.endInclusive, SystemClock.elapsedRealtime())
+        if (guide == null) {
+            composition.show(null)
+            return
+        }
+        val hdr = session.ultraHdr && session.config.hdr == HdrSetting.AUTO && lastDecision?.hdrActive == true
+        val action = if (resources.configuration.locales[0].language == "fr") "Recadre à" else "Frame at"
+        composition.show(guide, "$action ${zoomLabel(guide.zoom)}" + if (hdr) " · HDR Auto" else "")
     }
 
     override fun onScene(stats: SceneStats) {
@@ -718,7 +769,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     private fun applyPrefsToUi() {
         grid.visibility = if (prefs.getBoolean("grid", false)) View.VISIBLE else View.GONE
         levelView.visibility = if (prefs.getBoolean("level", true) && mode != CameraMode.VIDEO) View.VISIBLE else View.GONE
-        if (!prefs.getBoolean("director", true)) { guidance.alpha = 0f; sceneChip.alpha = 0f; faceOverlay.show(emptyList()) }
+        if (!prefs.getBoolean("director", true)) { clearFrame(); guidance.alpha = 0f; sceneChip.alpha = 0f; faceOverlay.show(emptyList()) }
         hdrChip.text = HdrSetting.parse(prefs.getString("hdr", null)).label.replace("HDR ", "HDR\u2009")
         timerChip.text = TimerSetting.parse(prefs.getString("timer", null)).let { if (it == TimerSetting.OFF) "⏱" else "⏱ ${it.label}" }
         aspectChip.text = aspect.label
@@ -848,13 +899,14 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
             scaleType = PreviewView.ScaleType.FILL_CENTER
             contentDescription = "Viewfinder. Tap to focus, hold to lock, drag to adjust brightness, pinch to zoom, swipe to change mode."
         }
+        composition = CompositionOverlay(this)
         grid = GridOverlay(this); levelView = LevelView(this); faceOverlay = FaceOverlay(this); ring = FocusRing(this)
         dim = View(this).apply { setBackgroundColor(Color.BLACK); alpha = 0f }
         countdown = TextView(this).apply {
             textSize = 96f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; visibility = View.GONE
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL); setShadowLayer(18f, 0f, 0f, Color.BLACK)
         }
-        for (v in listOf(viewFinder, grid, levelView, faceOverlay, ring, dim, countdown)) frame.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
+        for (v in listOf(viewFinder, grid, levelView, faceOverlay, composition, ring, dim, countdown)) frame.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
         stage.addView(frame, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
         sceneChip = pill("").apply { alpha = 0f; setTextColor(Nova.MINT); isClickable = false }
         stage.addView(sceneChip, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26), Gravity.TOP or Gravity.START).apply { topMargin = dp(10); marginStart = dp(12) })

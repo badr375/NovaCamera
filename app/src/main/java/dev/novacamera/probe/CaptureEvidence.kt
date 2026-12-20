@@ -93,7 +93,10 @@ internal class CaptureEvidence(
             attempt { result[CaptureResult.LENS_FOCAL_LENGTH]?.takeIf { it.isFinite() } },
             attempt { result[CaptureResult.SENSOR_SENSITIVITY] },
             attempt { result[CaptureResult.SENSOR_EXPOSURE_TIME] },
-            attempt { result[CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION] }
+            attempt { result[CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION] },
+            attempt { result[CaptureResult.CONTROL_AF_STATE] },
+            attempt { result[CaptureResult.LENS_FOCUS_DISTANCE]?.takeIf { it.isFinite() } },
+            attempt { result[CaptureResult.SENSOR_TIMESTAMP] }
         )
         if (isStill) still.completed(result.frameNumber, sample) else preview(sample, now)
     }

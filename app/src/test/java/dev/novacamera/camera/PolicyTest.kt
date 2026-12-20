@@ -20,7 +20,9 @@ class PolicyTest {
         val modes = availableModes(false, setOf(ExtensionMode.NIGHT, ExtensionMode.BOKEH, ExtensionMode.FACE_RETOUCH))
         assertEquals(listOf(CaptureMode.FAST, CaptureMode.QUALITY, CaptureMode.NIGHT, CaptureMode.PORTRAIT), modes)
         assertEquals(CaptureMode.entries.toList(),
-            availableModes(true, setOf(ExtensionMode.AUTO, ExtensionMode.HDR, ExtensionMode.NIGHT, ExtensionMode.BOKEH)))
+            availableModes(true, setOf(ExtensionMode.AUTO, ExtensionMode.HDR, ExtensionMode.NIGHT, ExtensionMode.BOKEH), raw = true))
+        assertFalse(CaptureMode.RAW in availableModes(true, emptySet(), raw = false))
+        assertEquals(1, CaptureMode.RAW.maxInFlight)
         assertTrue(CaptureMode.NIGHT.isVendor)
         assertEquals(1, CaptureMode.NIGHT.maxInFlight)
         assertEquals(2, CaptureMode.FAST.maxInFlight)

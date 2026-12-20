@@ -18,6 +18,7 @@ class LabRunner {
         assumeTrue("set NOVA_LAB_JOBS to run lab renders", jobs != null)
         for (line in File(jobs!!).readLines().filter { it.isNotBlank() }) {
             val parts = line.split(" ", limit = 3)
+            if (parts[0].endsWith(".rgb")) { finish(parts); continue }
             val (raw, meta) = load(parts[0])
             val o = if (parts.size > 2) JSONObject(parts[2]) else JSONObject()
             val params = RenderParams(
@@ -49,6 +50,25 @@ class LabRunner {
             File(parts[1] + ".json").writeText(JSONObject().put("width", out.width).put("height", out.height).put("ms", (System.nanoTime() - t0) / 1_000_000).toString())
             println("LAB ${parts[1]} ${ms}ms ${out.timingsMs}")
         }
+    }
+
+    /** Finishing job: input is an 8-bit sRGB .rgb (+ .json size), e.g. an ISP JPEG decoded by tools/lab. */
+    private fun finish(parts: List<String>) {
+        val meta = JSONObject(File(parts[0] + ".json").readText())
+        val w = meta.getInt("width"); val h = meta.getInt("height")
+        val bytes = File(parts[0]).readBytes()
+        val img = ArgbImage(w, h, IntArray(w * h) { i ->
+            (0xFF shl 24) or ((bytes[3 * i].toInt() and 255) shl 16) or ((bytes[3 * i + 1].toInt() and 255) shl 8) or (bytes[3 * i + 2].toInt() and 255)
+        })
+        val o = if (parts.size > 2) JSONObject(parts[2]) else JSONObject()
+        val out = ArgbImage(w, h)
+        val res = Finisher.process(img, null, FinishParams(style = Style.parse(o.optString("style", "NATURAL")),
+            hdrStrength = o.optDouble("hdrStrength", 0.7).toFloat()), out)
+        val buf = ByteArray(w * h * 3)
+        for (i in out.pixels.indices) { val c = out.pixels[i]; buf[3 * i] = (c shr 16).toByte(); buf[3 * i + 1] = (c shr 8).toByte(); buf[3 * i + 2] = c.toByte() }
+        File(parts[1]).writeBytes(buf)
+        File(parts[1] + ".json").writeText(JSONObject().put("width", w).put("height", h).toString())
+        println("FINISH ${parts[1]} dr=${res.dynamicRangeStops} compress=${res.compress} ${res.timingsMs}")
     }
 
     private fun mat(a: org.json.JSONArray?) = a?.let { arr -> Mat3(DoubleArray(9) { arr.getDouble(it) }) }

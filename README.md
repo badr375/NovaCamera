@@ -2,7 +2,9 @@
 
 NovaCamera is an original native Android computational photography project, initially optimized and validated on the Samsung Galaxy S24. It aims for fast, polished camera interactions, natural and premium image rendering, and intelligent composition assistance. Its interface will be visually distinct and its processing independently developed.
 
-## Current milestone: M1 — Core camera ([details](docs/M1.md))
+## Current release: 0.5 — [what's new](docs/RELEASE-0.5.md)
+
+## Previous milestone: M1 — Core camera ([details](docs/M1.md))
 
 M0 diagnostics are merged and remain available inside the app (Camera lab → Diagnostics).
 

@@ -1,10 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Video sound only; requested the first time Video recording starts. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <application android:label="NovaCamera" android:icon="@drawable/ic_nova"
-        android:dataExtractionRules="@xml/data_extraction_rules" android:allowBackup="false" android:theme="@style/Theme.Nova" android:supportsRtl="true">
+        android:dataExtractionRules="@xml/data_extraction_rules" android:allowBackup="false" android:largeHeap="true" android:theme="@style/Theme.Nova" android:supportsRtl="true">
         <activity android:name="dev.novacamera.camera.CameraActivity"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
@@ -19,6 +21,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <activity android:name="dev.novacamera.camera.GalleryActivity" android:theme="@style/Theme.Nova.Camera"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:exported="false" />
         <activity android:name=".MainActivity" android:label="NovaCamera diagnostics"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:exported="false" />
         <provider android:name="androidx.core.content.FileProvider"

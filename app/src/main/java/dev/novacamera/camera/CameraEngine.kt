@@ -74,7 +74,7 @@ class CameraEngine(
         fun onFaces(faces: List<RectF>) {}
         fun onPreviewFaces(faces: List<RectF>?) {}
         fun onScene(stats: SceneStats) {}
-        fun onFramingPoint(point: Aim?) {}
+        fun onAnalysis(observation: Observation) {}
         fun onRecording(state: RecordingState) {}
     }
 
@@ -112,6 +112,7 @@ class CameraEngine(
         val notice: String?,
         val instant: InstantStrategy = InstantStrategy.NONE,
         val faceDetection: Boolean = false,
+        val analysisBound: Boolean = false,
         val videoQuality: String? = null
     )
 
@@ -284,6 +285,7 @@ class CameraEngine(
         val group = UseCaseGroup.Builder()
         useCases.forEach { group.addUseCase(it) }
         viewFinder.viewPort?.let { group.setViewPort(it) }
+        var analysisBound = useCases.any { it is ImageAnalysis }
         val bound = try {
             p.unbindAll()
             p.bindToLifecycle(owner, selector, group.build())
@@ -291,6 +293,7 @@ class CameraEngine(
             // Some combinations (e.g. analysis + Ultra HDR) may exceed the device's stream limits:
             // retry once without the analysis stream before giving up on this configuration.
             runCatching { p.unbindAll() }
+            analysisBound = false
             val trimmed = useCases.filterNot { it is ImageAnalysis }
             if (trimmed.size == useCases.size) return false
             val g2 = UseCaseGroup.Builder().also { b -> trimmed.forEach { b.addUseCase(it) }; viewFinder.viewPort?.let { b.setViewPort(it) } }
@@ -305,6 +308,7 @@ class CameraEngine(
         val exposure = bound.cameraInfo.exposureState
         val id = runCatching { aliases.alias(Camera2CameraInfo.from(bound.cameraInfo).cameraId) }.getOrDefault("?")
         info = template.copy(
+            analysisBound = analysisBound,
             config = config.copy(hdr = if (hdrFormat || config.mode !in HDR_MODES) config.hdr else HdrSetting.OFF),
             cameraId = id, ultraHdr = hdrFormat, hasFlash = bound.cameraInfo.hasFlashUnit(),
             evRange = if (exposure.isExposureCompensationSupported) exposure.exposureCompensationRange.let { it.lower..it.upper } else 0..0,
@@ -378,15 +382,15 @@ class CameraEngine(
                 val cbU = rotateGrid(cb, cols, rows, image.imageInfo.rotationDegrees)
                 val crU = rotateGrid(cr, cols, rows, image.imageInfo.rotationDegrees)
                 val stats = SceneStats.fromGrid(upright.first, upright.second, upright.third, cbU.first, crU.first)
-                val aim = if (!sharedViewport) null else runCatching {
+                val observation = if (!sharedViewport) Observation(reason = "projection absente") else runCatching {
                     val crop = image.cropRect
-                    Framing.isolated(luma, cols, rows, crop.left.toFloat() / w, crop.top.toFloat() / h,
-                        crop.right.toFloat() / w, crop.bottom.toFloat() / h, image.imageInfo.rotationDegrees, mirror)
-                }.getOrNull()
+                    Framing.analyse(luma, cols, rows, crop.left.toFloat() / w, crop.top.toFloat() / h,
+                        crop.right.toFloat() / w, crop.bottom.toFloat() / h, image.imageInfo.rotationDegrees, mirror, cb, cr)
+                }.getOrElse { Observation(reason = "analyse en erreur") }
                 main.execute {
                     if (gen == generation) {
                         callbacks.onScene(stats)
-                        callbacks.onFramingPoint(if (SystemClock.elapsedRealtime() - now < 450) aim else null)
+                        callbacks.onAnalysis(if (SystemClock.elapsedRealtime() - now < 450) observation else Observation(reason = "analyse tardive"))
                     }
                 }
             } catch (_: Exception) {

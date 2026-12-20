@@ -108,4 +108,24 @@ class DirectorTest {
         assertEquals(.4f, f.bottom, .001f)
         assertEquals(1000f, original.left, .001f)
     }
+
+    @Test fun guideActuallyDrawsAndOnlyExpiresAfterTheLastRefresh() {
+        val controller = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val overlay = CompositionOverlay(controller.get())
+        controller.get().setContentView(overlay)
+        val clock = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        val guide = Guide(Aim(.5f, .5f), 1.4f, 1.4f)
+        try {
+            overlay.layout(0, 0, 900, 1200)
+            overlay.show(guide, "Zoome à 1.4×")
+            overlay.draw(android.graphics.Canvas())
+            assertEquals("dessiné", overlay.drawState)
+            clock.idleFor(700, java.util.concurrent.TimeUnit.MILLISECONDS)
+            overlay.show(guide, "Zoome à 1.4×")
+            clock.idleFor(400, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertEquals("dessiné", overlay.drawState)
+            clock.idleFor(600, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertEquals("expiré", overlay.drawState)
+        } finally { controller.pause().stop().destroy() }
+    }
 }

@@ -111,12 +111,18 @@ internal class CompositionOverlay(context: Context) : View(context) {
     }
     private var guide: Guide? = null
     private var label = ""
-    private val expire = Runnable { show(null) }
+    var drawState = "masqué"
+        private set
+    private val expire = Runnable {
+        show(null)
+        drawState = "expiré"
+    }
 
     fun show(next: Guide?, text: String = "") {
         removeCallbacks(expire)
-        if (next != null) postDelayed(expire, 650)
+        if (next != null) postDelayed(expire, 950)
         if (next == guide && text == label) return
+        drawState = if (next == null) "masqué" else "dessin en attente"
         guide = next
         label = text
         contentDescription = text.ifEmpty { null }
@@ -127,9 +133,13 @@ internal class CompositionOverlay(context: Context) : View(context) {
         val g = guide ?: return
         val (l, t, r, b) = g.bounds(width, height)
         val half = type.measureText(label) / 2 + 10 * unit
-        if (width < 2 * half || height < 100 * unit) return
+        if (width < 2 * half || height < 100 * unit) {
+            drawState = "viseur trop petit"
+            return
+        }
+        drawState = "dessiné"
         val cx = ((l + r) / 2).coerceIn(half, width - half)
-        val cy = if (t > 62 * unit) t - 17 * unit else t + 18 * unit
+        val cy = maxOf(56 * unit, if (t > 84 * unit) t - 17 * unit else t + 18 * unit)
         canvas.drawRoundRect(l, t, r, b, 10 * unit, 10 * unit, line)
         canvas.drawRoundRect(cx - half, cy - 13 * unit, cx + half, cy + 13 * unit, 13 * unit, 13 * unit, ink)
         canvas.drawText(label, cx, cy - (type.ascent() + type.descent()) / 2, type)

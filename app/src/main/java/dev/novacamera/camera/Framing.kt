@@ -29,69 +29,142 @@ internal object Framing {
         return if (mirror) Aim(1 - p.x, p.y) else p
     }
 
-    /** Conservative fallback for still life. One compact contrast island on a quiet surround.
-     * Use the existing 16x12 grid. Exclude cells outside the actual preview crop. */
-    fun isolated(grid: FloatArray, cols: Int, rows: Int, left: Float, top: Float, right: Float, bottom: Float,
-                 degrees: Int, mirror: Boolean): Aim? {
-        if (right <= left || bottom <= top || grid.size != cols * rows) return null
-        fun x(i: Int) = ((i % cols + .5f) / cols - left) / (right - left)
-        fun y(i: Int) = ((i / cols + .5f) / rows - top) / (bottom - top)
-        val visible = grid.indices.filter { x(it) in 0f..1f && y(it) in 0f..1f }
-        if (visible.size < 48) return null
-        val levels = visible.map { grid[it] }.sorted()
-        val bg = levels[levels.size / 2]
-        if (bg !in 22f..232f || levels[levels.size * 3 / 4] - levels[levels.size / 4] > 32f) return null
-        val island = visible.filter { abs(grid[it] - bg) >= 46f }
-        if (island.size !in 5..(visible.size / 5)) return null
-        if (island.any { grid[it] !in 8f..247f || x(it) !in .08f..0.92f || y(it) !in .08f..0.92f }) return null
-        val w = island.maxOf { it % cols } - island.minOf { it % cols } + 1
-        val h = island.maxOf { it / cols } - island.minOf { it / cols } + 1
-        if (minOf(w, h) < 2 || max(w, h) > 2 * minOf(w, h) || island.size < .72f * w * h) return null
-        if (w / (cols * (right - left)) > .44f || h / (rows * (bottom - top)) > .44f) return null
-        // A tight bounding box can still contain two unrelated, separated objects.
-        val remaining = island.toMutableSet()
-        val queue = ArrayDeque<Int>()
-        queue.add(remaining.first())
-        remaining.remove(queue.first())
-        while (queue.isNotEmpty()) {
-            val i = queue.removeFirst()
-            for (j in intArrayOf(i - 1, i + 1, i - cols, i + cols)) {
-                if (abs(j % cols - i % cols) <= 1 && remaining.remove(j)) queue.add(j)
-            }
+    /** One compact region separated from the typical visible background by tone or colour. */
+    fun analyse(grid: FloatArray, cols: Int, rows: Int, left: Float, top: Float, right: Float, bottom: Float,
+                degrees: Int, mirror: Boolean, cb: FloatArray = FloatArray(grid.size),
+                cr: FloatArray = FloatArray(grid.size)): Observation {
+        val invalid = Observation(reason = "projection indisponible")
+        if (right <= left || bottom <= top || grid.size != cols * rows) return invalid
+        val dx = 1f / (cols * (right - left))
+        val dy = 1f / (rows * (bottom - top))
+        val points = Array(grid.size) { i ->
+            project(((i % cols + .5f) / cols - left) / (right - left),
+                ((i / cols + .5f) / rows - top) / (bottom - top), degrees, mirror)
         }
-        if (remaining.isNotEmpty()) return null
-        return project(island.map { x(it) }.average().toFloat(), island.map { y(it) }.average().toFloat(), degrees, mirror)
+        val visible = grid.indices.filter { points[it] != null }
+        if (visible.size < 48) return invalid
+        val samples = visible.map { Cell(points[it]!!, grid[it]) }
+        fun median(a: FloatArray) = visible.map { a[it] }.sorted()[visible.size / 2]
+        val bg = median(grid)
+        val blue = median(cb)
+        val red = median(cr)
+        val mask = BooleanArray(grid.size)
+        for (i in visible) {
+            val colour = abs(cb[i] - blue) + abs(cr[i] - red)
+            mask[i] = abs(grid[i] - bg) >= 38 || colour >= 42
+        }
+        val regions = mutableListOf<List<Int>>()
+        for (start in visible) {
+            if (!mask[start]) continue
+            val part = mutableListOf(start)
+            mask[start] = false
+            var pos = 0
+            while (pos < part.size) {
+                val i = part[pos++]
+                for (j in intArrayOf(i - 1, i + 1, i - cols, i + cols)) {
+                    if (j in mask.indices && mask[j] && abs(j % cols - i % cols) <= 1) {
+                        mask[j] = false
+                        part.add(j)
+                    }
+                }
+            }
+            if (part.size >= 3) regions.add(part)
+        }
+        fun miss(s: String) = Observation(null, s, samples)
+        val best = regions.maxByOrNull { it.size } ?: return miss("aucun sujet")
+        if (regions.any { it !== best && it.size * 3 >= best.size }) return miss("sujets multiples")
+        if (best.size !in 5..visible.size / 2 || best.all { grid[it] >= 247 || grid[it] <= 8 })
+            return miss("contraste incertain")
+        val pts = best.map { points[it]!! }
+        val horizontal = degrees == 90 || degrees == 270
+        val w = pts.maxOf { it.x } - pts.minOf { it.x } + if (horizontal) dy else dx
+        val h = pts.maxOf { it.y } - pts.minOf { it.y } + if (horizontal) dx else dy
+        if (w > .8f || h > .8f || w > 3*h || h > 3*w || best.size * dx * dy < .48f*w*h)
+            return miss("fond trop complexe")
+        val p = Aim(pts.map { it.x }.average().toFloat(), pts.map { it.y }.average().toFloat())
+        return Observation(Subject(p, w, h), "objet", samples)
     }
 }
 
-/** Lock only after three independent observations. Ignore small jitter. Never coast through a miss. */
+data class Cell(val p: Aim, val brightness: Float)
+data class Subject(val p: Aim, val w: Float, val h: Float, val face: Boolean = false)
+data class Observation(val subject: Subject? = null, val reason: String, val samples: List<Cell> = emptyList()) {
+    // Compare the projected subject itself with its surroundings, including off-centre faces.
+    fun backlit(s: Subject): Boolean {
+        var inside = 0f
+        var n = 0
+        var bright = 0
+        for ((p, y) in samples) {
+            if (abs(p.x - s.p.x) <= s.w/2 && abs(p.y - s.p.y) <= s.h/2) {
+                inside += y
+                n++
+            } else if (y >= 210) bright++
+        }
+        return n >= 3 && inside / n < 110 && bright >= samples.size * .16f
+    }
+}
+
+internal enum class Move(val label: String) {
+    LIGHT("Décale-toi vers la lumière"), BACK("Recule un peu"), CENTRE("Recentre le sujet"),
+    RAISE("Place les yeux plus haut"), SPACE("Laisse de l’espace en haut"), ZOOM("Zoome à"), CLOSER("Rapproche-toi")
+}
+
+// Leave about 30% of the long axis for context instead of always asking for 1.6×.
+internal fun Subject.factor() = if (face) 1.6f else (.70f / max(w, h)).coerceIn(1.2f, 1.6f)
+
+internal fun actionFor(s: Subject, backlit: Boolean, zoom: Float, limit: Float, tooClose: Boolean): Move? {
+    if (s.p.x !in 0f..1f || s.p.y !in 0f..1f || s.w !in .055f..1f || s.h !in .055f..1f) return null
+    val size = max(s.w, s.h)
+    return when {
+        backlit -> Move.LIGHT
+        tooClose || size > (if (s.face) .46f else .72f) -> Move.BACK
+        s.face && s.p.y - s.h / 2 < .08f -> Move.SPACE
+        abs(s.p.x - .5f) > .18f || abs(s.p.y - .5f) > .24f -> Move.CENTRE
+        size < (if (s.face) .29f else .56f) ->
+            if (zoom in .5f..1.85f && (zoom * s.factor() * 10f).roundToInt() / 10f <= minOf(limit, 3f)) Move.ZOOM else Move.CLOSER
+        s.face && s.p.y > .475f -> Move.RAISE
+        else -> null
+    }
+}
+
 internal class FrameLock {
     private var anchor: Aim? = null
     private var count = 0
     private var last = 0L
+    private var action: Move? = null
+    private var lockedZoom = 1f
+    var status = "attente"
+        private set
 
-    fun reset() { anchor = null; count = 0 }
+    fun reset() { anchor = null; count = 0; status = "attente" }
 
-    fun update(point: Aim?, zoom: Float, maxZoom: Float, now: Long): Guide? {
-        if (!zoom.isFinite() || !maxZoom.isFinite()) { reset(); return null }
-        val target = (zoom * 1.6f * 10).roundToInt() / 10f
-        if (point == null || zoom !in .5f..2f || target > maxZoom || target > 3f ||
-            point.x !in .24f..0.76f || point.y !in .24f..0.76f) {
+    fun update(point: Aim?, zoom: Float, maxZoom: Float, now: Long, move: Move = Move.ZOOM, scale: Float = 1.6f): Guide? {
+        if (point == null || !zoom.isFinite() || !maxZoom.isFinite() || zoom <= 0f) { reset(); return null }
+        val target = (zoom * scale * 10).roundToInt() / 10f
+        if (move == Move.ZOOM && (target > maxZoom || target > 3f ||
+            point.x !in .24f..0.76f || point.y !in .24f..0.76f)) {
             reset()
+            status = "zoom hors limites"
             return null
         }
         val prior = anchor
-        if (prior == null || now - last !in 0L..600L ||
-            max(abs(point.x - prior.x), abs(point.y - prior.y)) > .045f) {
+        if (prior == null || move != action || now - last !in 0L..850L ||
+            max(abs(point.x - prior.x), abs(point.y - prior.y)) > .065f) {
             anchor = point
+            action = move
+            lockedZoom = target
             count = 0
         }
         last = now
-        if (++count < 3) return null
+        if (++count < 3) {
+            status = "stabilité $count/3"
+            return null
+        }
+        status = "stable"
         val p = anchor ?: return null
-        val factor = target / zoom
+        val factor = if (move == Move.ZOOM) lockedZoom / zoom else 1.12f
         val inset = .5f / factor + .018f
         fun fit(v: Float) = v.coerceIn(inset, 1f - inset)
-        return Guide(Aim(fit(p.x), fit(p.y)), factor, target)
+        return Guide(Aim(fit(p.x), fit(p.y)), factor, if (move == Move.ZOOM) lockedZoom else zoom)
     }
 }

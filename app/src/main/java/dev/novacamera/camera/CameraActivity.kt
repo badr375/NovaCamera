@@ -221,6 +221,9 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
 
     override fun onStatus(status: CameraEngine.Status) {
         clearFrame()
+        trackingFace = false
+        observation = null
+        analysisAt = 0L
         faceOverlay.show(emptyList())
         when (status) {
             CameraEngine.Status.Opening -> shutter.isEnabled = false
@@ -237,7 +240,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     }
 
     override fun onZoom(ratio: Float, min: Float, max: Float) {
-        if (ratio != observedZoom) clearFrame()
+        if (ratio != observedZoom) { clearFrame("zoom en cours"); observation = null }
         observedZoom = ratio
         zoomRatio = ratio
         if (zoomRange.start != min || zoomRange.endInclusive != max) {
@@ -255,56 +258,79 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         lastFaces = faces
     }
 
-    override fun onPreviewFaces(faces: List<RectF>?) {
-        if (faces == null) {
-            faceOverlay.show(emptyList())
-            clearFrame()
-            return
-        }
-        facesAt = SystemClock.elapsedRealtime()
-        if (faces.isNotEmpty()) {
-            if (!trackingFace) clearFrame()
-            val f = faces.singleOrNull()
-            val p = if (f != null && f.width() in .09f..0.32f && f.height() in .09f..0.34f)
-                Aim(f.centerX(), f.centerY() + .07f) else null
-            suggest(p)
-        } else if (trackingFace) clearFrame()
-        trackingFace = faces.isNotEmpty()
-        if (prefs.getBoolean("director", true)) faceOverlay.show(faces)
-    }
-
     private var trackingFace = false
+    private var analysisAt = 0L
+    private var observation: Observation? = null
+    private var guideState = "attente du flux"
+    private var decisionAt = 0L
 
-    private fun clearFrame() {
+    private fun clearFrame(reason: String = "réinitialisé") {
         frameLock.reset()
         composition.show(null)
+        guideState = reason
+        decisionAt = SystemClock.elapsedRealtime()
+    }
+
+    override fun onPreviewFaces(faces: List<RectF>?) {
+        facesAt = SystemClock.elapsedRealtime()
+        val occupied = faces == null || faces.isNotEmpty()
+        if (occupied != trackingFace) clearFrame("changement de sujet")
+        trackingFace = occupied
+        if (prefs.getBoolean("director", true)) faceOverlay.show(faces.orEmpty())
+        if (faces == null) return clearFrame("projection visage indisponible")
+        if (!occupied) return
+        val f = faces.singleOrNull() ?: return clearFrame("plusieurs visages")
+        if (f.centerX() !in 0f..1f || f.centerY() !in 0f..1f)
+            return clearFrame("visage hors viseur")
+        suggest(Subject(Aim(f.centerX(), f.centerY()), f.width(), f.height(), true))
+    }
+
+    override fun onAnalysis(observation: Observation) {
+        analysisAt = SystemClock.elapsedRealtime()
+        this.observation = observation
+        if (trackingFace && analysisAt - facesAt < 700) return
+        if (trackingFace) clearFrame("visage perdu")
         trackingFace = false
+        val subject = observation.subject ?: return clearFrame(observation.reason)
+        suggest(subject)
     }
 
-    override fun onFramingPoint(point: Aim?) {
-        if (trackingFace && SystemClock.elapsedRealtime() - facesAt < 500) return
-        if (trackingFace) clearFrame()
-        suggest(point)
-    }
-
-    private fun suggest(point: Aim?) {
+    private fun suggest(subject: Subject) {
         val session = engine.current
-        if (session == null || !prefs.getBoolean("director", true) ||
-            session.config.mode !in CameraEngine.HDR_MODES || !shutter.isEnabled ||
-            !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) ||
-            lastDecision?.guidance in listOf(Guidance.LEVEL, Guidance.TOO_CLOSE, Guidance.LOW_LIGHT, Guidance.HOLD_STILL,
-                Guidance.HEADROOM, Guidance.EDGE, Guidance.MOVE_CLOSER)) {
-            clearFrame()
-            return
-        }
-        val guide = frameLock.update(point, zoomRatio, zoomRange.endInclusive, SystemClock.elapsedRealtime())
+        if (session == null || session.config.mode !in CameraEngine.HDR_MODES ||
+            !prefs.getBoolean("director", true) || !shutter.isEnabled ||
+            !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+            return clearFrame("guide inactif")
+        val now = SystemClock.elapsedRealtime()
+        val light = now - analysisAt < 600 && observation?.backlit(subject) == true
+        val move = actionFor(subject, light, zoomRatio, zoomRange.endInclusive,
+            lastDecision?.guidance == Guidance.TOO_CLOSE)
+            ?: return clearFrame("sujet sans correction fiable")
+        val guide = frameLock.update(subject.p, zoomRatio, zoomRange.endInclusive, now, move, subject.factor())
+        decisionAt = now
+        guideState = (if (subject.face) "visage" else "objet") + " projeté · " + frameLock.status
         if (guide == null) {
             composition.show(null)
             return
         }
-        val hdr = session.ultraHdr && session.config.hdr == HdrSetting.AUTO && lastDecision?.hdrActive == true
-        val action = if (resources.configuration.locales[0].language == "fr") "Recadre à" else "Frame at"
-        composition.show(guide, "$action ${zoomLabel(guide.zoom)}" + if (hdr) " · HDR Auto" else "")
+        val title = if (move == Move.ZOOM) "Zoome à " + zoomLabel(guide.zoom) else move.label
+        composition.show(guide, title)
+    }
+
+    private fun labGuide(): String {
+        val now = SystemClock.elapsedRealtime()
+        val stream = when {
+            engine.current?.analysisBound != true -> "flux grille absent"
+            analysisAt == 0L -> "grille sans résultat"
+            now - analysisAt > 950 -> "grille interrompue"
+            else -> "grille active"
+        }
+        val gate = when {
+            !prefs.getBoolean("director", true) -> "désactivé"
+            now - decisionAt > 950 -> "données expirées ($guideState)"
+            else -> guideState
+        }
+        return "Director · $stream · $gate · ${composition.drawState}"
     }
 
     override fun onScene(stats: SceneStats) {
@@ -358,7 +384,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
             sceneChip.text = sceneText
             sceneChip.animate().alpha(if (sceneText.isEmpty()) 0f else 1f).setDuration(220).start()
         }
-        val g = if (director) guideDebounce.update(d.guidance) else null
+        val g = if (director && mode !in CameraEngine.HDR_MODES) guideDebounce.update(d.guidance) else null
         val text = g?.text.orEmpty()
         if (guidance.text != text) {
             guidance.text = text
@@ -743,6 +769,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
 
     private fun showLab() {
         val text = buildString {
+            appendLine(labGuide())
             engine.current?.let { i ->
                 appendLine("Camera ${i.cameraId} · ${i.config.mode.label} · ${i.config.capture.label}")
                 appendLine("Ultra HDR ${if (i.ultraHdr) "on" else "off"} · faces ${if (i.faceDetection) "on" else "off"} · instant ${i.instant}")

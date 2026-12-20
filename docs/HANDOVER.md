@@ -1,3 +1,29 @@
+# 0.5.2 · Director diagnostics and one-action guidance
+
+Issue #10, PR #11, branch `astra/director-live-framing`, continuing 182c802. See the PR for the exact build and tests. Do not merge without owner approval.
+
+0.5.1 required a face width of 9–32%, height of 9–34%, a central target, 1.6× zoom headroom and no competing priority hint. The face brackets did not use those gates. A preview-only bind can also lack the analysis stream. The old 650 ms expiry started after lock, but a sample gap over 600 ms reset the pending lock. The exact field failure is unknown.
+
+Camera Lab now reports grid availability, projection, target selection, stability, rendering and expiry in a transient Director line. No image, facial coordinates or history are written. A single eligible face takes precedence. Without one, visible luma and chroma components compete by area. Multiple faces or comparably strong regions suppress the suggestion. Check local subject brightness against bright surroundings before recommending motion, reframing or a supported manual zoom. The new overlay owns guidance in Photo and Social. Original HDR inputs, processing and camera commands remain separate.
+
+## Offline comparison
+
+On the development host, compare the 0.5.1 composition gate against the revised policy at 1×. Use 16×12 YCbCr box samples. The two portrait cases use the same simulated HAL rectangle (centre .52/.40, size .54/.50). These are fixture outcomes, not hardware tests. Legacy text hints outside the composition frame are excluded.
+
+| Fixture | Previous guide | Revised | Revised with experimental mask |
+| --- | --- | --- | --- |
+| Close face | None | Step back | Step back |
+| Isolated flower | None | Zoom to 1.4× | Zoom to 1.4× |
+| Dark face against bright backdrop | None | Move toward light | Move toward light |
+
+The offline candidate was a random forest of eight depth-five trees trained on 350 synthetic grids (seed 17) with colour and luminance differences from the median and centre distance. Its foreground probability threshold was 0.7. It replaced the non-face segmentation only. The same HAL face and light logic takes priority in both versions. It added no useful change here. No model, weights or new dependency shipped. No conclusion about device throughput.
+
+Fixtures used locally only: public-domain US Navy Grace Hopper portrait from Matplotlib (crop 54,55–450,515), with a synthetic darkened oval and bright background for the third scene. Object from scikit-learn [flower.jpg](https://www.flickr.com/photos/vultilion/6056698931/sizes/z/in/photostream/) by danielbuechele, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/), centred on a 960×720 dark border. No private images.
+
+One phone check: Photo, rear 1×, Director on. Hold on a single strongly coloured object filling roughly a quarter of the viewfinder width against a plain light wall for two seconds. Keep aiming, open Camera Lab and read the Director line. Remaining uncertainties include stream availability with Ultra HDR, real preview smoothness, latency and subject selection on cluttered backgrounds.
+
+---
+
 # NovaCamera 0.5.1 · Director framing
 
 2026-12-20 · [#10](https://github.com/badr375/NovaCamera/issues/10) · [PR #11](https://github.com/badr375/NovaCamera/pull/11) · `astra/director-live-framing` from main `2af7002`. No merge. Follow the PR head for CI status and the signed debug artifact.

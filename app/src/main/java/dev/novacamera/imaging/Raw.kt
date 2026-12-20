@@ -45,17 +45,50 @@ data class NoiseModel(val scale: Float, val offset: Float) {
 }
 
 /**
+ * Low-resolution lens-shading gain map (vignetting + colour shading), as delivered by Camera2
+ * STATISTICS_LENS_SHADING_CORRECTION_MAP or the HDR+ dataset sidecars. Channels are
+ * [R, G_even, G_odd, B] where G_even is the green on red rows (Camera2 order). Sample points span
+ * the full frame corner to corner; gains are interpolated bilinearly.
+ */
+class ShadingMap(val columns: Int, val rows: Int, val gains: FloatArray) {
+    init { require(gains.size == columns * rows * 4 && columns >= 2 && rows >= 2) { "bad shading map" } }
+
+    fun gain(channel: Int, x: Int, y: Int, frameW: Int, frameH: Int): Float {
+        val fx = x.toFloat() * (columns - 1) / maxOf(1, frameW - 1)
+        val fy = y.toFloat() * (rows - 1) / maxOf(1, frameH - 1)
+        val x0 = fx.toInt().coerceIn(0, columns - 2); val y0 = fy.toInt().coerceIn(0, rows - 2)
+        val tx = fx - x0; val ty = fy - y0
+        fun g(cx: Int, cy: Int) = gains[(cy * columns + cx) * 4 + channel]
+        return (g(x0, y0) * (1 - tx) + g(x0 + 1, y0) * tx) * (1 - ty) + (g(x0, y0 + 1) * (1 - tx) + g(x0 + 1, y0 + 1) * tx) * ty
+    }
+
+    /** Shading channel for the photosite at (x, y): splits green by whether its row holds red. */
+    fun channelAt(cfa: Cfa, x: Int, y: Int): Int = when (cfa.colorAt(x, y)) {
+        0 -> 0
+        2 -> 3
+        else -> if (cfa.colorAt(x + 1, y) == 0) 1 else 2
+    }
+}
+
+/**
  * Black-level subtraction and white-level normalisation into a Bayer plane in [0,1]
  * (small negatives are kept down to -0.01: clipping them at 0 would bias the mean of dark noise
  * upward, which shows as lifted, colour-shifted shadows after averaging or denoising).
  */
-fun normalize(raw: RawFrame): Plane {
+fun normalize(
+    raw: RawFrame, shading: ShadingMap? = null, originX: Int = 0, originY: Int = 0,
+    frameW: Int = raw.width, frameH: Int = raw.height
+): Plane {
     val out = Plane(raw.width, raw.height)
     rows(raw.height) { y ->
         for (x in 0 until raw.width) {
             val black = raw.blackLevels[(y and 1) * 2 + (x and 1)]
-            val v = ((raw.data[y * raw.width + x].toInt() and 0xFFFF) - black) / (raw.whiteLevel - black)
-            out.data[y * raw.width + x] = v.coerceIn(-0.01f, 1f)
+            var v = ((raw.data[y * raw.width + x].toInt() and 0xFFFF) - black) / (raw.whiteLevel - black)
+            if (shading != null) {
+                val ch = shading.channelAt(raw.cfa, x, y)
+                v *= shading.gain(ch, originX + x, originY + y, frameW, frameH)
+            }
+            out.data[y * raw.width + x] = v.coerceIn(-0.01f, 4f)
         }
     }
     return out

@@ -16,30 +16,46 @@ data class RawMetadata(
     /** As-shot neutral in device camera space (SENSOR_NEUTRAL_COLOR_POINT), any scale. */
     val neutral: DoubleArray,
     /** Per-channel noise for the normalised signal (SENSOR_NOISE_PROFILE), green channel. */
-    val noise: NoiseModel?
+    val noise: NoiseModel?,
+    /** Lens-shading gains; null when the RAW is already corrected or no map is available. */
+    val shading: ShadingMap? = null
 )
 
 /**
- * Rendering intent. Defaults are deliberately conservative ("Photography" profile); they are
- * starting points to be tuned against owner RAW+JPEG pairs, not final values.
+ * Rendering intent. Defaults come from a data fit (docs/adr/ADR-004): key 0.12, saturation 1.3
+ * and detail 1.5 cut the mean CIEDE2000 against a reference rendering from 9.18 to 6.83 on held-out
+ * scenes of the HDR+ dataset. A wider fit that overfitted (test 9.61) was rejected.
  */
 data class RenderParams(
     /** Linear gain before tone mapping; null = automatic (log-average luminance → [targetKey]). */
     val exposureGain: Float? = null,
-    val targetKey: Float = 0.18f,
+    val targetKey: Float = 0.12f,
     /** 0 = no local tone mapping, 1 = full compression of large-scale contrast to [baseRange]. */
     val localStrength: Float = 0.6f,
     /** Target large-scale log-luminance range (natural log units) after compression. */
     val baseRange: Float = 3.2f,
     /** Gain on mid-frequency detail in the log domain (local contrast). 1 = neutral. */
-    val detail: Float = 1.15f,
+    val detail: Float = 1.5f,
     /** Fine-detail gain above the noise floor (noise-adaptive sharpening). 0 = off. */
     val sharpen: Float = 0.35f,
-    val lumaDenoise: Float = 0.5f,
+    /** Benchmarked in ADR-004: full-strength luma with k = 4 is best across low and high ISO. */
+    val lumaDenoise: Float = 1.0f,
+    /** Luma guided-filter regulariser in units of the noise variance (eps = k·σ²). */
+    val denoiseK: Float = 4f,
+    /** Chroma regulariser in units of the half-resolution chroma noise variance. */
+    val chromaK: Float = 1f,
     val chromaDenoise: Float = 1.0f,
-    val saturation: Float = 1.0f,
+    val saturation: Float = 1.3f,
+    /** Global contrast: slope of log-luminance around the key before the filmic curve. 1 = neutral. */
+    val contrast: Float = 1.0f,
     val output: OutputSpace = OutputSpace.DISPLAY_P3
 )
+
+/** Rendering profiles (directive §45). Social is the fitted look; Photography is more restrained. */
+object Looks {
+    val SOCIAL = RenderParams()
+    val PHOTOGRAPHY = RenderParams(saturation = 1.15f, detail = 1.3f, sharpen = 0.25f)
+}
 
 class Rendered(val width: Int, val height: Int, val argb: IntArray, val timingsMs: Map<String, Long>)
 
@@ -51,9 +67,10 @@ class Rendered(val width: Int, val height: Int, val argb: IntArray, val timingsM
  * base/detail split avoids halos); the OETF is applied last.
  */
 object RawPipeline {
-    /** Tile edge and overlap (≥ the largest filter footprint: chroma guided filter r=4 at ½ res ≈ 10 px, plus demosaic 2 px). */
+    /** Tile edge and overlap. The chroma guided filter (r = 4 at ½ resolution, two box passes) reaches 16 px; demosaic adds 2. */
+    private const val TAU2 = 0.25f * 0.25f
     const val TILE = 512
-    const val OVERLAP = 24
+    const val OVERLAP = 40
 
     /**
      * Scene-wide decisions computed once at low resolution: exposure gain, the large-scale
@@ -90,7 +107,7 @@ object RawPipeline {
         // White balance is applied as Bayer gains, so the colour matrix is for the balanced data.
         val camToOut = p.output.fromXyzD50 * meta.calibration.cameraToXyzD50(n) *
             Mat3.diag(doubleArrayOf(n[0] / n[1], 1.0, n[2] / n[1]))
-        val global = analyse(raw, gains, camToOut, p)
+        val global = analyse(raw, gains, camToOut, p, meta.shading)
         lap("global")
 
         val out = IntArray(raw.width * raw.height)
@@ -100,7 +117,7 @@ object RawPipeline {
             val x1 = minOf(raw.width, tx + tile + OVERLAP); val y1 = minOf(raw.height, ty + tile + OVERLAP)
             val crop = cropBayer(raw, x0, y0, x1 - x0, y1 - y0)
             // 1. Normalise, 2. white balance in the Bayer domain.
-            val balanced = applyGains(normalize(crop), crop.cfa, gains)
+            val balanced = applyGains(normalize(crop, meta.shading, x0, y0, raw.width, raw.height), crop.cfa, gains)
             lap("normalize")
             // 3. Demosaic.
             val rgb = demosaicMhc(balanced, crop.cfa)
@@ -125,7 +142,7 @@ object RawPipeline {
     }
 
     /** Low-resolution scene analysis from 2×2 Bayer superpixels (no demosaic needed). */
-    internal fun analyse(raw: RawFrame, gains: FloatArray, camToOut: Mat3, p: RenderParams): Global {
+    internal fun analyse(raw: RawFrame, gains: FloatArray, camToOut: Mat3, p: RenderParams, shading: ShadingMap?): Global {
         val qw = raw.width / 2; val qh = raw.height / 2
         val o = p.output
         val m = camToOut.m.map { it.toFloat() }
@@ -137,7 +154,8 @@ object RawPipeline {
             for (dy in 0..1) for (dx in 0..1) {
                 val xx = 2 * x + dx; val yy = 2 * y + dy
                 val idx = dy * 2 + dx
-                val v = (((raw.data[yy * raw.width + xx].toInt() and 0xFFFF) - black[idx]) / range[idx]).coerceIn(0f, 1f)
+                var v = (((raw.data[yy * raw.width + xx].toInt() and 0xFFFF) - black[idx]) / range[idx]).coerceIn(0f, 1f)
+                if (shading != null) v *= shading.gain(shading.channelAt(raw.cfa, xx, yy), xx, yy, raw.width, raw.height)
                 val col = raw.cfa.colorAt(xx, yy)
                 c[col] += v * gains[col]; k[col]++
             }
@@ -189,16 +207,20 @@ object RawPipeline {
         val mean = meanY
         val varY = noise.variance(mean) * 0.375f // Var of (R+2G+B)/4 for i.i.d. channels = 6/16 σ²
         val yOut = if (p.lumaDenoise > 0f) {
-            val f = guidedFilter(y, y, 2, varY * 2f)
+            val f = wienerRestore(y, guidedFilter(y, y, 2, varY * p.denoiseK), varY)
             Plane(w, h, FloatArray(count) { y.data[it] + p.lumaDenoise * (f.data[it] - y.data[it]) })
         } else y
         var cc1 = c1; var cc2 = c2
         if (p.chromaDenoise > 0f) {
-            val varC = noise.variance(mean) * 2f // Var(R−G) for i.i.d. channels
+            // Var(R−G) = 2σ² for i.i.d. channels; 2×2 averaging at half resolution divides by 4.
+            val varC = noise.variance(mean) * 2f / 4f * p.chromaK
             // Work at half resolution: chroma noise energy is concentrated at low frequencies.
             val yd = downsample(y, 2)
-            val f1 = upsample(guidedFilter(yd, downsample(c1, 2), 4, varC), w, h)
-            val f2 = upsample(guidedFilter(yd, downsample(c2, 2), 4, varC), w, h)
+            // Guided smoothing at half resolution, then Wiener restoration at full resolution
+            // (full-res chroma noise variance 2σ²) so real colour texture survives.
+            val nC = noise.variance(mean) * 2f * p.chromaK
+            val f1 = wienerRestore(c1, upsample(guidedFilter(yd, downsample(c1, 2), 4, varC), w, h), nC)
+            val f2 = wienerRestore(c2, upsample(guidedFilter(yd, downsample(c2, 2), 4, varC), w, h), nC)
             cc1 = Plane(w, h, FloatArray(count) { c1.data[it] + p.chromaDenoise * (f1.data[it] - c1.data[it]) })
             cc2 = Plane(w, h, FloatArray(count) { c2.data[it] + p.chromaDenoise * (f2.data[it] - c2.data[it]) })
         }
@@ -252,7 +274,11 @@ object RawPipeline {
                 val hiRaw = logL.data[i] - fine.data[i]
                 val mid = fine.data[i] - b0
                 val hi = if (hiRaw > core) hiRaw - core else if (hiRaw < -core) hiRaw + core else 0f
-                val mapped = anchor + (b0 - anchor) * global.compress + mid * p.detail + hiRaw + hi * p.sharpen
+                // Edge-aware local contrast: texture (|mid| ≪ τ) gets the full gain, large steps
+                // (|mid| ≫ τ, i.e. object boundaries) keep gain ≈ 1, so boosting can't overshoot
+                // into halos. τ = 0.25 log units ≈ 28 % luminance contrast.
+                val dGain = 1f + (p.detail - 1f) * TAU2 / (TAU2 + mid * mid)
+                val mapped = anchor + ((b0 - anchor) * global.compress + mid * dGain) * p.contrast + hiRaw + hi * p.sharpen
                 val display = filmic(exp(mapped))
                 val ratio = (display / lum[i]).finiteOr(0f)
                 var rr = img.r.data[i] * ratio; var gg = img.g.data[i] * ratio; var bb = img.b.data[i] * ratio

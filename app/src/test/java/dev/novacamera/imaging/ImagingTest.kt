@@ -215,6 +215,64 @@ class ImagingTest {
         }
     }
 
+    @Test fun shadingMapInterpolatesAndSplitsGreens() {
+        // 2x2 map: gain 1 at the left column, 3 at the right column, channel-specific.
+        val g = FloatArray(2 * 2 * 4) { i -> val col = (i / 4) % 2; (if (col == 0) 1f else 3f) + (i % 4) * 0.1f }
+        val map = ShadingMap(2, 2, g)
+        assertEquals(1f, map.gain(0, 0, 0, 101, 51), 1e-6f)
+        assertEquals(3f, map.gain(0, 100, 50, 101, 51), 1e-6f)
+        assertEquals(2f, map.gain(0, 50, 20, 101, 51), 1e-6f)          // midway, linear
+        assertEquals(2.3f, map.gain(3, 50, 20, 101, 51), 1e-5f)        // B channel offset
+        // BGGR: (1,0) is green on a blue row -> G_odd (2); (0,1) green on a red row -> G_even (1).
+        assertEquals(2, map.channelAt(Cfa.BGGR, 1, 0))
+        assertEquals(1, map.channelAt(Cfa.BGGR, 0, 1))
+        assertEquals(0, map.channelAt(Cfa.BGGR, 1, 1))
+        assertEquals(3, map.channelAt(Cfa.BGGR, 0, 0))
+    }
+
+    @Test fun shadingCorrectionFlattensVignetting() {
+        val w = 64; val h = 48
+        // Radial falloff baked into the raw; the matching gain map must undo it.
+        fun falloff(x: Int, y: Int): Float { val dx = (x - (w - 1) / 2f) / w; val dy = (y - (h - 1) / 2f) / h; return 1f / (1f + 3f * (dx * dx + dy * dy)) }
+        val raw = syntheticRaw(w, h, { x, y, _ -> 0.4f * falloff(x, y) }, Cfa.RGGB)
+        val cols = 9; val rws = 7
+        val gains = FloatArray(cols * rws * 4) { i ->
+            val c = (i / 4) % cols; val r = (i / 4) / cols
+            1f / falloff(Math.round(c * (w - 1f) / (cols - 1)), Math.round(r * (h - 1f) / (rws - 1)))
+        }
+        val flat = normalize(raw, ShadingMap(cols, rws, gains))
+        val center = flat[w / 2, h / 2]; val corner = flat[1, 1]
+        val raw0 = normalize(raw)
+        assertTrue("uncorrected corner is darker", raw0[1, 1] < 0.8f * raw0[w / 2, h / 2])
+        assertEquals("corrected corner matches centre", center, corner, 0.02f)
+    }
+
+    @Test fun colorMatrixPathMapsNeutralToD50() {
+        val (cal, cm) = syntheticCalibration()
+        val noFm = cal.copy(forwardMatrix1 = null, forwardMatrix2 = null)
+        val neutral = cm * doubleArrayOf(0.95047, 1.0, 1.08883)
+        val xyz = noFm.cameraToXyzD50(neutral) * neutral
+        val d50 = doubleArrayOf(0.9642, 1.0, 0.8251)
+        for (i in 0..2) assertEquals(d50[i], xyz[i], 1e-6)
+        // Bradford of a white onto itself is the identity.
+        val id = ColorCalibration.bradford(d50, d50)
+        for (i in 0..8) assertEquals(if (i % 4 == 0) 1.0 else 0.0, id.m[i], 1e-9)
+    }
+
+    @Test fun wienerRestoreKeepsDetailAndRemovesNoise() {
+        val w = 96; val h = 64; val rnd = Random(9)
+        val sigma = 0.05f
+        // Left: flat + noise (residual should be discarded). Right: strong texture (kept).
+        val clean = Plane(w, h, FloatArray(w * h) { i -> val x = i % w; if (x < w / 2) 0.5f else 0.5f + 0.3f * sin(x * 1.3).toFloat() })
+        val noisy = Plane(w, h, FloatArray(w * h) { clean.data[it] + sigma * rnd.nextGaussian().toFloat() })
+        val smooth = boxMean(noisy, 3)
+        val out = wienerRestore(noisy, smooth, sigma * sigma)
+        fun err(p: Plane, xs: IntRange) = sqrt((4 until h - 4).flatMap { y -> xs.map { x -> (p[x, y] - clean[x, y]).let { it * it } } }.average())
+        val flat = 6 until w / 2 - 6; val tex = w / 2 + 6 until w - 6
+        assertTrue("flat area denoised", err(out, flat) < 0.6 * err(noisy, flat))
+        assertTrue("texture restored vs plain smoothing: ${err(out, tex)} vs ${err(smooth, tex)}", err(out, tex) < 0.5 * err(smooth, tex))
+    }
+
     @Test fun tilingDoesNotChangeTheResult() {
         // Same frame rendered as one tile and as 32-px tiles: interiors must match closely.
         // (Chroma denoise works at half resolution, so tiny differences near seams are allowed.)

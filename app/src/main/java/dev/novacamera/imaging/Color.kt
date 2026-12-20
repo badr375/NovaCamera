@@ -89,7 +89,8 @@ fun cctFromXy(x: Double, y: Double): Double {
  */
 data class ColorCalibration(
     val colorMatrix1: Mat3, val colorMatrix2: Mat3,
-    val forwardMatrix1: Mat3, val forwardMatrix2: Mat3,
+    /** Optional (DNG 1.2+). Without them the ColorMatrix path with Bradford adaptation is used. */
+    val forwardMatrix1: Mat3?, val forwardMatrix2: Mat3?,
     val calibration1: Mat3 = Mat3.IDENTITY, val calibration2: Mat3 = Mat3.IDENTITY,
     val cct1: Double, val cct2: Double
 ) {
@@ -133,11 +134,31 @@ data class ColorCalibration(
     fun cameraToXyzD50(neutral: DoubleArray): Mat3 {
         val w = weight(estimateCct(neutral))
         val cc = calibration1.lerp(calibration2, 1 - w)
-        val fm = forwardMatrix1.lerp(forwardMatrix2, 1 - w)
         val ccInv = cc.inverse()
         val ref = ccInv * neutral
         require(ref.all { it > 1e-6 && it.isFinite() }) { "invalid neutral" }
-        return fm * Mat3.diag(doubleArrayOf(1 / ref[0], 1 / ref[1], 1 / ref[2])) * ccInv
+        val f1 = forwardMatrix1; val f2 = forwardMatrix2
+        if (f1 != null && f2 != null) {
+            return f1.lerp(f2, 1 - w) * Mat3.diag(doubleArrayOf(1 / ref[0], 1 / ref[1], 1 / ref[2])) * ccInv
+        }
+        // ColorMatrix path (DNG spec): camera → XYZ under the scene illuminant, then Bradford-adapt
+        // the illuminant white to D50, scaled so the neutral has Y = 1 like the ForwardMatrix path.
+        val toXyz = (cc * colorMatrix1.lerp(colorMatrix2, 1 - w)).inverse()
+        val white = toXyz * neutral
+        require(white.all { it.isFinite() } && white[1] > 1e-9) { "invalid neutral" }
+        val adapt = bradford(white, D50)
+        return Mat3.diag(doubleArrayOf(1 / white[1], 1 / white[1], 1 / white[1])) * adapt * toXyz
+    }
+
+    companion object {
+        val D50 = doubleArrayOf(0.9642, 1.0, 0.8251)
+        private val BRADFORD = Mat3(doubleArrayOf(0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296))
+
+        /** Bradford chromatic adaptation from white [src] to white [dst] (both XYZ). */
+        fun bradford(src: DoubleArray, dst: DoubleArray): Mat3 {
+            val s = BRADFORD * src; val d = BRADFORD * dst
+            return BRADFORD.inverse() * Mat3.diag(doubleArrayOf(d[0] / s[0], d[1] / s[1], d[2] / s[2])) * BRADFORD
+        }
     }
 }
 

@@ -16,8 +16,30 @@ This is the living plan derived from the master directive and the scientific dir
 4. **No objective evaluation loop.** → Camera Lab v2 with CI statistics and export (**B**). Next: guided test session, RAW+JPEG pair analysis tooling in the sandbox (Python/JVM).
 5. Premium UI, AI Director and video: after the imaging foundation, in parallel where independent.
 
+## Data strategy (owner directive, 2026-12-20)
+Development uses public, appropriately licensed data and simulation, not the owner:
+- the HDR+ burst dataset (real Camera2 DNG bursts, merged references, shading maps);
+- an S24 sensor simulator (model-level CFA, 10-bit white level, Poisson–Gaussian noise).
+
+No licensed S24 sensor-mosaic DNGs exist publicly (ADR-004). Device tests are requested only for hardware-specific questions, batched into single sessions (see below).
+
+## Status of the imaging core (2026-12-20)
+- Look calibrated on real RAW: held-out CIEDE2000 9.18 → 6.81. **R/S/B**, real-data validated.
+- Lens shading correction plus the ColorMatrix colour path. **S/B**, real-data validated.
+- Wiener-restored denoise: +0.4 dB at real low ISO, +5.6 dB at simulated high ISO. **S/B**, real-data validated.
+
+## Pending hardware-only questions (batched into ONE future device session)
+1. Does the S24 HAL deliver `STATISTICS_LENS_SHADING_CORRECTION_MAP` when the map mode is ON? Otherwise, is its RAW already shading-corrected?
+2. The S24 noise profile values per ISO (read automatically from capture results; no manual work).
+3. Phone timing of the tiled renderer and thermal behaviour.
+4. Shutter lag: Fast vs Instant (HAL ZSL hint).
+5. Which mode and zoom produced the blocky close-up.
+
+All of these will be collected by one automated Camera Lab "device survey" run; that build is the next deliverable.
+
 ## Next actions (in order)
-1. **Owner session (one sitting, ~10 min).**
+0. ~~Owner RAW session~~ replaced by public data plus simulation (above). Kept below only as the eventual device-confirmation step.
+1. **Owner session (one sitting, ~10 min), later, automated.**
    - RAW mode: 3 scenes (bright outdoor, indoor, dim), plus one flat-field shot (overcast sky or white wall, defocused), at 0.6×, 1× and 3×.
    - 10 shots each in Fast and Instant.
    - Export the Lab session. Share the DNG+JPEG pairs privately.

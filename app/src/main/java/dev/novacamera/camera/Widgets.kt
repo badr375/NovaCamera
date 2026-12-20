@@ -15,7 +15,18 @@ import kotlin.math.min
 internal fun Context.px(dp: Float) = dp * resources.displayMetrics.density
 
 /** Lays out its children at a fixed width:height ratio, centred in the available space. */
-internal class AspectFrame(context: Context, private val ratioWidth: Int, private val ratioHeight: Int) : FrameLayout(context) {
+internal class AspectFrame(context: Context, ratioWidth: Int, ratioHeight: Int) : FrameLayout(context) {
+    var ratioWidth = ratioWidth
+        private set
+    var ratioHeight = ratioHeight
+        private set
+
+    fun setRatio(w: Int, h: Int) {
+        if (w == ratioWidth && h == ratioHeight) return
+        ratioWidth = w; ratioHeight = h
+        requestLayout()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)
@@ -46,8 +57,23 @@ internal class ShutterButton(context: Context) : View(context) {
         strokeWidth = context.px(4f)
         strokeCap = Paint.Cap.ROUND
     }
+    private val redPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF453A.toInt() }
     private var scale = 1f
     private var sweep = 0f
+    /** Video mode draws a red disc; recording morphs it into a rounded square. */
+    var video = false
+        set(v) { field = v; invalidate() }
+    var recording = false
+        set(v) {
+            if (field == v) return
+            field = v
+            ValueAnimator.ofFloat(morph, if (v) 1f else 0f).apply {
+                duration = 220; interpolator = DecelerateInterpolator()
+                addUpdateListener { morph = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+    private var morph = 0f
     private val arc = RectF()
     private var spinner: ValueAnimator? = null
 
@@ -77,7 +103,13 @@ internal class ShutterButton(context: Context) : View(context) {
         val radius = min(width, height) / 2f - ring.strokeWidth
         canvas.drawCircle(cx, cy, radius, ring)
         disc.alpha = if (isEnabled) 255 else 90
-        canvas.drawCircle(cx, cy, (radius - context.px(6f)) * scale, disc)
+        val inner = (radius - context.px(6f)) * scale
+        if (video) {
+            // Disc → rounded square while recording.
+            val half = inner * (1f - 0.45f * morph)
+            val corner = half * (1f - 0.75f * morph)
+            canvas.drawRoundRect(cx - half, cy - half, cx + half, cy + half, corner, corner, redPaint)
+        } else canvas.drawCircle(cx, cy, inner, disc)
         if (busy) {
             arc.set(cx - radius, cy - radius, cx + radius, cy + radius)
             canvas.drawArc(arc, sweep, 70f, false, busyPaint)

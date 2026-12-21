@@ -127,7 +127,28 @@ internal fun actionFor(s: Subject, backlit: Boolean, zoom: Float, limit: Float, 
     }
 }
 
+internal const val GUIDE_TTL = 1300L
+
 internal class FrameLock {
+    private var missed = false
+    private fun live(now: Long) = count >= 3 && now - last in 0L until GUIDE_TTL
+
+    // A miss never refreshes last or the overlay timer.
+    fun hold(now: Long): Boolean {
+        if (!live(now)) return false
+        missed = true
+        return true
+    }
+
+    fun centring(now: Long) = live(now) && action == Move.CENTRE
+
+    fun refine(s: Subject, next: Move?, now: Long): Move? {
+        if (!centring(now) || next !in listOf(null, Move.ZOOM, Move.CLOSER, Move.RAISE)) return next
+        if (s.w !in .055f..1f || s.h !in .055f..1f || s.p.x !in 0f..1f || s.p.y !in 0f..1f) return next
+        // Require movement inside the boundary before declaring a correction complete.
+        return if (abs(s.p.x - .5f) > .15f || abs(s.p.y - .5f) > .21f) Move.CENTRE else next
+    }
+
     private var anchor: Aim? = null
     private var count = 0
     private var last = 0L
@@ -136,7 +157,7 @@ internal class FrameLock {
     var status = "attente"
         private set
 
-    fun reset() { anchor = null; count = 0; status = "attente" }
+    fun reset() { missed = false; anchor = null; count = 0; status = "attente" }
 
     fun update(point: Aim?, zoom: Float, maxZoom: Float, now: Long, move: Move = Move.ZOOM, scale: Float = 1.6f): Guide? {
         if (point == null || !zoom.isFinite() || !maxZoom.isFinite() || zoom <= 0f) { reset(); return null }
@@ -148,13 +169,14 @@ internal class FrameLock {
             return null
         }
         val prior = anchor
-        if (prior == null || move != action || now - last !in 0L..850L ||
+        if (prior == null || move != action || (now - last !in 0L..850L && !(missed && live(now))) ||
             max(abs(point.x - prior.x), abs(point.y - prior.y)) > .065f) {
             anchor = point
             action = move
             lockedZoom = target
             count = 0
         }
+        missed = false
         last = now
         if (++count < 3) {
             status = "stabilité $count/3"

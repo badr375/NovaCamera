@@ -124,7 +124,9 @@ class DirectorTest {
             overlay.show(guide, "Zoome à 1.4×")
             clock.idleFor(400, java.util.concurrent.TimeUnit.MILLISECONDS)
             assertEquals("dessiné", overlay.drawState)
-            clock.idleFor(600, java.util.concurrent.TimeUnit.MILLISECONDS)
+            clock.idleFor(899, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertTrue(overlay.showing)
+            clock.idleFor(1, java.util.concurrent.TimeUnit.MILLISECONDS)
             assertEquals("expiré", overlay.drawState)
         } finally { controller.pause().stop().destroy() }
     }

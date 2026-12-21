@@ -1,3 +1,11 @@
+# 0.5.5 · Guide continuity and paired lab trial
+
+#10 / #11, astra/director-live-framing. A 0.5.4 guide could vanish after one absent observation, a changed action, a move or a timeout. A correction can also be complete. A confirmed guide now tolerates weak/missing evidence without refreshing its 1300 ms deadline. Multiple subjects, invalid projection and resets still clear it. A small dead band prevents centring chatter. Camera Lab records the last exit reason. This describes observations, not physical identity. No capture or HDR changes.
+
+Debug only, opt in via Camera Lab > Essai A/B in Photo at 1× with Director enabled. Follow the prompts separately for one object, one face, and two competing objects on a busy background. Keep still until completion. The paired trial uses the same 12 grid observations and available face evidence. It compares the reference decision rule with a diagonal Gaussian luminance/position model fitted to one reliable region, allowed to predict one observation. It cannot discover semantic identities. Both replay the same three-observation lock without the live grace period. Scores are expected region/type or correct abstention, visible samples, visible-to-hidden transitions and incremental model time. These are proxies, not actual UI frames or ground truth. No pixels saved, no new dependencies, no model output to the live camera.
+
+Synthetic sequences only, including simulated HAL face data. See PR for exact results. Device accuracy, preview and shutter responsiveness and power remain unverified. Do not promote the model without repeated hardware comparisons and separate sustained power and frame timing measurements. Remove the debug experiment after evaluation.
+
 # 0.5.4 · Director fallback when ImageAnalysis is unbound
 
 Issue #10, PR #11. Keep the existing camera session and HDR pipeline. In Photo and Social, if CameraX dropped analysis, Director can sample the displayed preview while streaming, focused and idle. Reduce to 48×64 in memory, then run the existing framing logic off the UI thread without updating scene or capture settings. Display coordinates already include crop and mirroring. No preview images are stored or sent.

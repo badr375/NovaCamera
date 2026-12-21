@@ -113,14 +113,17 @@ internal class CompositionOverlay(context: Context) : View(context) {
     private var label = ""
     var drawState = "masqué"
         private set
+    var onTimeout: () -> Unit = {}
+    val showing get() = guide != null
     private val expire = Runnable {
+        onTimeout()
         show(null)
         drawState = "expiré"
     }
 
     fun show(next: Guide?, text: String = "") {
         removeCallbacks(expire)
-        if (next != null) postDelayed(expire, 950)
+        if (next != null) postDelayed(expire, GUIDE_TTL)
         if (next == guide && text == label) return
         drawState = if (next == null) "masqué" else "dessin en attente"
         guide = next

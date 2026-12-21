@@ -185,6 +185,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     }
 
     override fun onStop() {
+        trial = null
         clearFrame()
         orientation.disable()
         sensors?.unregisterListener(this)
@@ -233,6 +234,9 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
 
     override fun onStatus(status: CameraEngine.Status) {
         previewEpoch++
+        trial = null
+        trialFace = null
+        lastExit = null
         previewCost = 0
         previewError = null
         clearFrame()
@@ -256,7 +260,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     }
 
     override fun onZoom(ratio: Float, min: Float, max: Float) {
-        if (ratio != observedZoom) { previewEpoch++; clearFrame("zoom en cours"); observation = null }
+        if (ratio != observedZoom) { trial = null; previewEpoch++; clearFrame("zoom en cours"); observation = null }
         observedZoom = ratio
         zoomRatio = ratio
         if (zoomRange.start != min || zoomRange.endInclusive != max) {
@@ -281,7 +285,18 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     private var guideState = "attente du flux"
     private var decisionAt = 0L
 
+    private var lastExit: String? = null
+
+    private fun missFrame(reason: String) {
+        if (composition.showing && frameLock.hold(SystemClock.elapsedRealtime())) {
+            guideState = "maintien bref · $reason"
+            return
+        }
+        clearFrame(reason)
+    }
+
     private fun clearFrame(reason: String = "réinitialisé") {
+        if (composition.showing && reason != "réinitialisé") lastExit = reason
         frameLock.reset()
         composition.show(null)
         guideState = reason
@@ -289,9 +304,15 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     }
 
     override fun onPreviewFaces(faces: List<RectF>?) {
-        facesAt = SystemClock.elapsedRealtime()
+        trialFace = null
+        val now = SystemClock.elapsedRealtime()
+        if (faces != null && faces.isEmpty() && trackingFace && now - facesAt < 700 && composition.showing) {
+            faceOverlay.show(emptyList())
+            return missFrame("visage perdu")
+        }
+        if (faces == null || faces.isNotEmpty()) facesAt = now
         val occupied = faces == null || faces.isNotEmpty()
-        if (occupied != trackingFace) clearFrame("changement de sujet")
+        if (occupied != trackingFace) clearFrame(if (occupied) "changement de sujet" else "visage perdu")
         trackingFace = occupied
         if (prefs.getBoolean("director", true)) faceOverlay.show(faces.orEmpty())
         if (faces == null) return clearFrame("projection visage indisponible")
@@ -299,7 +320,9 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         val f = faces.singleOrNull() ?: return clearFrame("plusieurs visages")
         if (f.centerX() !in 0f..1f || f.centerY() !in 0f..1f)
             return clearFrame("visage hors viseur")
-        suggest(Subject(Aim(f.centerX(), f.centerY()), f.width(), f.height(), true))
+        val subject = Subject(Aim(f.centerX(), f.centerY()), f.width(), f.height(), true)
+        if (trial != null) trialFace = subject
+        suggest(subject)
     }
 
     private var previewEpoch = 0L
@@ -334,7 +357,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
             else -> null
         }
         if (result == null || previewError != null) {
-            if (!trackingFace) clearFrame("viseur sans résultat")
+            if (!trackingFace) missFrame("viseur sans résultat")
             return
         }
         // Deliberately bypass onScene: the fallback cannot drive HDR or photo settings.
@@ -345,10 +368,28 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         analysisCount++
         analysisAt = SystemClock.elapsedRealtime()
         this.observation = observation
+        trial?.let { run ->
+            if (analysisAt > trialStart + 12000) {
+                trial = null
+                toastPill("Essai incomplet")
+            } else if (analysisAt >= trialStart && hasWindowFocus() && engine.inFlight == 0 && !processor.busy) {
+                val recent = trackingFace && analysisAt - facesAt < 700
+                val face = trialFace.takeIf { recent }
+                run.sample(observation, face, recent && face == null, analysisAt)?.let {
+                    trialReports[run.scene] = it
+                    trial = null
+                    trialFace = null
+                    toastPill("Essai terminé · Camera Lab")
+                }
+            }
+        }
         if (trackingFace && analysisAt - facesAt < 700) return
         if (trackingFace) clearFrame("visage perdu")
         trackingFace = false
-        val subject = observation.subject ?: return clearFrame(observation.reason)
+        val subject = observation.subject ?: return when (observation.reason) {
+            "aucun sujet", "contraste incertain" -> missFrame(observation.reason)
+            else -> clearFrame(observation.reason)
+        }
         suggest(subject)
     }
 
@@ -360,17 +401,26 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
             return clearFrame("guide inactif")
         val now = SystemClock.elapsedRealtime()
         val light = now - analysisAt < 600 && observation?.backlit(subject) == true
-        val move = actionFor(subject, light, zoomRatio, zoomRange.endInclusive,
+        val next = actionFor(subject, light, zoomRatio, zoomRange.endInclusive,
             lastDecision?.guidance == Guidance.TOO_CLOSE)
-            ?: return clearFrame("sujet sans correction fiable")
+        val move = frameLock.refine(subject, next, now)
+        val centred = frameLock.centring(now) && move != Move.CENTRE &&
+            kotlin.math.abs(subject.p.x - .5f) <= .15f && kotlin.math.abs(subject.p.y - .5f) <= .21f &&
+            subject.w in .055f..1f && subject.h in .055f..1f
+        if (move == null) return clearFrame(if (centred) "sujet centré" else "sujet sans correction fiable")
         val guide = frameLock.update(subject.p, zoomRatio, zoomRange.endInclusive, now, move, subject.factor())
         decisionAt = now
         guideState = (if (subject.face) "visage" else "objet") + " projeté · " + frameLock.status
         if (guide == null) {
+            if (composition.showing) lastExit = if (centred) "sujet centré" else "mouvement ou nouveau conseil"
             composition.show(null)
             return
         }
         val title = if (move == Move.ZOOM) "Zoome à " + zoomLabel(guide.zoom) else move.label
+        composition.onTimeout = {
+            lastExit = if (guideState.startsWith("maintien")) "suivi perdu" else "flux expiré"
+            frameLock.reset()
+        }
         composition.show(guide, title)
     }
 
@@ -390,7 +440,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         val gate = when {
             !prefs.getBoolean("director", true) -> "désactivé"
             decisionAt == 0L || guideState == "réinitialisé" -> "aucune décision"
-            now - decisionAt > 950 -> "décision expirée ($guideState)"
+            now - decisionAt > GUIDE_TTL -> "décision expirée ($guideState)"
             else -> guideState
         }
         val source = info?.config?.let {
@@ -398,7 +448,8 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
             "${it.mode.label} $side ${zoomLabel(zoomRatio)}"
         } ?: "—"
         val state = if (engine.ready) "viseur actif" else "viseur non prêt"
-        return DirectorReading(now, "$source · $state · $stream · $gate · ${composition.drawState}")
+        val exit = lastExit?.let { " · dernier retrait : $it" }.orEmpty()
+        return DirectorReading(now, "$source · $state · $stream · $gate · ${composition.drawState}$exit")
     }
 
     override fun onScene(stats: SceneStats) {
@@ -835,12 +886,52 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply(); applyPrefsToUi(); showSettings(before)
     }
 
+    private var trial: TrackingTrial? = null
+    private var trialStart = 0L
+    private var trialFace: Subject? = null
+    private val trialReports = sortedMapOf<Int, String>()
+
+    private fun chooseTrial() {
+        android.app.AlertDialog.Builder(this).setTitle("Essai hors ligne · 1×")
+            .setItems(TrackingTrial.names.toTypedArray()) { _, scene ->
+                val prompt = when (scene) {
+                    0 -> "Place un objet isolé au quart gauche de l’écran."
+                    1 -> "Place un seul visage au quart gauche de l’écran."
+                    else -> "Vise deux objets de même importance sur un fond chargé, sans visage."
+                }
+                android.app.AlertDialog.Builder(this).setTitle(TrackingTrial.names[scene])
+                    .setMessage("$prompt Garde le téléphone fixe jusqu’au message de fin. Le modèle reste invisible. Aucune image enregistrée.")
+                    .setNegativeButton("Annuler", null)
+                    .setPositiveButton("Démarrer") { _, _ ->
+                        trialReports.remove(scene)
+                        trialFace = null
+                        trialStart = SystemClock.elapsedRealtime() + 1500
+                        val run = TrackingTrial(scene)
+                        trial = run
+                        lifecycleScope.launch {
+                            delay(13500)
+                            if (trial === run) {
+                                trial = null
+                                trialFace = null
+                                toastPill("Essai incomplet · trop peu de données")
+                            }
+                        }
+                    }.show()
+            }.show()
+    }
+
     private fun showLab(before: DirectorReading) {
+        trial = null
         val entry = labGuide()
         val text = buildString {
             appendLine("Director · avant réglages")
             appendLine(before.text)
             appendLine()
+            if (trialReports.isNotEmpty()) {
+                appendLine("Essai · cible attendue ou abstention /12 · cadres · pertes")
+                trialReports.values.forEach { appendLine(it) }
+                appendLine()
+            }
             appendLine("Director · ouverture Lab (+${entry.at - before.at} ms)")
             appendLine(entry.text)
             appendLine()
@@ -859,6 +950,11 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         }
         android.app.AlertDialog.Builder(this).setTitle("Camera lab").setMessage(text)
             .setPositiveButton("Close", null)
+            .apply {
+                if (dev.novacamera.probe.BuildConfig.DEBUG && mode == CameraMode.PHOTO &&
+                    prefs.getBoolean("director", true) && kotlin.math.abs(zoomRatio - 1f) < .01f)
+                    setNegativeButton("Essai A/B") { _, _ -> chooseTrial() }
+            }
             .setNeutralButton("Diagnostics") { _, _ -> startActivity(Intent(this, MainActivity::class.java)) }
             .show()
     }

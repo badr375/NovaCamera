@@ -388,6 +388,16 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         trackingFace = false
         val subject = observation.subject ?: return when (observation.reason) {
             "aucun sujet", "contraste incertain" -> missFrame(observation.reason)
+            "sujets multiples" -> {
+                // No advice during ambiguity. Keep only the lock for one sample,
+                // so the same nearby action can resume without three more reads.
+                if (composition.showing && frameLock.hold(analysisAt)) {
+                    composition.show(null)
+                    lastExit = observation.reason
+                    guideState = observation.reason
+                    decisionAt = analysisAt
+                } else clearFrame(observation.reason)
+            }
             else -> clearFrame(observation.reason)
         }
         suggest(subject)

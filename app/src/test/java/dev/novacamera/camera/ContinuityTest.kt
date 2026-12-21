@@ -36,6 +36,12 @@ class ContinuityTest {
         assertNull(lock.refine(near.copy(p = Aim(.5f,.5f)), null, 1500))
     }
 
+    @Test fun briefAmbiguityCannotResumeAnotherAction() {
+        start()
+        assertTrue(lock.hold(1680))
+        assertNull(lock.update(p,1f,3f,2240,Move.LIGHT))
+    }
+
     @Test fun differentSubjectAndExplicitResetDropGuide() {
         start()
         assertTrue(lock.hold(1300))

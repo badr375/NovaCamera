@@ -94,4 +94,40 @@ class DirectorTest {
         val d = Debounce<Int>(3)
         assertNull(d.update(1)); assertNull(d.update(1)); assertEquals(1, d.update(1)); assertEquals(1, d.update(2))
     }
+
+    @Test fun previewFaceUsesActualTransformExactlyOnce() {
+        // A mirrored, horizontally cropped preview. Preserve the scene input.
+        val m = android.graphics.Matrix().apply {
+            setValues(floatArrayOf(-.2f, 0f, 700f, 0f, .2f, 0f, 0f, 0f, 1f))
+        }
+        val original = RectF(1000f, 600f, 1600f, 1200f)
+        val f = previewFace(original, m, 600, 600)
+        assertEquals(380f / 600, f.left, .001f)
+        assertEquals(500f / 600, f.right, .001f)
+        assertEquals(.2f, f.top, .001f)
+        assertEquals(.4f, f.bottom, .001f)
+        assertEquals(1000f, original.left, .001f)
+    }
+
+    @Test fun guideActuallyDrawsAndOnlyExpiresAfterTheLastRefresh() {
+        val controller = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val overlay = CompositionOverlay(controller.get())
+        controller.get().setContentView(overlay)
+        val clock = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        val guide = Guide(Aim(.5f, .5f), 1.4f, 1.4f)
+        try {
+            overlay.layout(0, 0, 900, 1200)
+            overlay.show(guide, "Zoome à 1.4×")
+            overlay.draw(android.graphics.Canvas())
+            assertEquals("dessiné", overlay.drawState)
+            clock.idleFor(700, java.util.concurrent.TimeUnit.MILLISECONDS)
+            overlay.show(guide, "Zoome à 1.4×")
+            clock.idleFor(400, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertEquals("dessiné", overlay.drawState)
+            clock.idleFor(899, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertTrue(overlay.showing)
+            clock.idleFor(1, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertEquals("expiré", overlay.drawState)
+        } finally { controller.pause().stop().destroy() }
+    }
 }

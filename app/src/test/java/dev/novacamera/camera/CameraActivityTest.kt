@@ -40,4 +40,36 @@ class CameraActivityTest {
             assertTrue(texts.any { it.contains("Photos stay on your phone") })
         } finally { controller.pause().stop().destroy() }
     }
+
+    @Test fun gridAbsenceIsIndependentOfMenuDelay() {
+        assertEquals("session indisponible", gridStatus(null, true, 0, 2000))
+        assertEquals("grille non demandée", gridStatus(false, false, 0, 2000))
+        assertTrue(gridStatus(false, true, 0, 20).contains("repli"))
+        assertEquals(gridStatus(false, true, 0, 20), gridStatus(false, true, 0, 2000))
+        assertTrue(gridStatus(true, true, 0, 2000).contains("aucun résultat"))
+        assertTrue(gridStatus(true, true, 5, 950).contains("active"))
+        assertTrue(gridStatus(true, true, 5, 951).contains("dernier résultat"))
+    }
+
+    @Test fun settingsPreserveThePreMenuDecisionWhenLabOpensLater() {
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.CAMERA)
+        val controller = Robolectric.buildActivity(CameraActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val button = activity.window.decorView.flatten().first { it.contentDescription == "Settings" }
+            val clock = shadowOf(android.os.Looper.getMainLooper())
+            activity.onAnalysis(Observation(reason = "aucun sujet"))
+            button.performClick()
+            clock.idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+            fun dialog() = shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog())
+            val menu = dialog()
+            menu.clickOnItem(menu.items.indexOfFirst { it.startsWith("Camera lab") })
+            clock.idle()
+            val text = dialog().message.toString()
+            val before = text.substringBefore("Director · ouverture Lab")
+            assertTrue(before.contains("aucun sujet"))
+            assertFalse(before.contains("expirée"))
+            assertTrue(text.substringAfter("Director · ouverture Lab").contains("décision expirée (aucun sujet)"))
+        } finally { controller.pause().stop().destroy() }
+    }
 }

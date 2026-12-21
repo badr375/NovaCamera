@@ -52,6 +52,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import dev.novacamera.imaging.FinishParams
 import dev.novacamera.imaging.Style
 import dev.novacamera.probe.LensSample
@@ -158,6 +162,14 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         setContentView(buildUi())
         engine = CameraEngine(this, this, viewFinder, this)
         processor = NovaProcessor(applicationContext)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    delay(if (previewCost > 32) 560L else 360L)
+                    if (canSamplePreview()) samplePreview()
+                }
+            }
+        }
         sensors = getSystemService(SensorManager::class.java)
         runCatching { sound.load(MediaActionSound.SHUTTER_CLICK); sound.load(MediaActionSound.START_VIDEO_RECORDING); sound.load(MediaActionSound.STOP_VIDEO_RECORDING) }
         // Show the always-available modes immediately; the session adds Night/Portrait/RAW.
@@ -220,6 +232,9 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     // ---- Engine callbacks ------------------------------------------------------------------
 
     override fun onStatus(status: CameraEngine.Status) {
+        previewEpoch++
+        previewCost = 0
+        previewError = null
         clearFrame()
         trackingFace = false
         observation = null
@@ -241,7 +256,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     }
 
     override fun onZoom(ratio: Float, min: Float, max: Float) {
-        if (ratio != observedZoom) { clearFrame("zoom en cours"); observation = null }
+        if (ratio != observedZoom) { previewEpoch++; clearFrame("zoom en cours"); observation = null }
         observedZoom = ratio
         zoomRatio = ratio
         if (zoomRange.start != min || zoomRange.endInclusive != max) {
@@ -287,6 +302,45 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
         suggest(Subject(Aim(f.centerX(), f.centerY()), f.width(), f.height(), true))
     }
 
+    private var previewEpoch = 0L
+    private var previewCost = 0L
+    private var previewError: String? = null
+
+    private fun canSamplePreview(): Boolean {
+        val info = engine.current ?: return false
+        return usePreviewGrid(info.config.mode, info.analysisBound, prefs.getBoolean("director", true),
+            engine.ready && hasWindowFocus() && viewFinder.previewStreamState.value == PreviewView.StreamState.STREAMING,
+            engine.inFlight > 0 || processor.busy || !shutter.isEnabled)
+    }
+
+    // Only the synchronous CameraX view read and downscale run on the UI thread.
+    // This serial loop skips captures and discards work from a previous binding or zoom.
+    private suspend fun samplePreview() {
+        val epoch = previewEpoch
+        val start = SystemClock.elapsedRealtime()
+        val pixels = try {
+            viewFinder.bitmap?.let { frame ->
+                try { PreviewGrid.reduce(frame) } finally { frame.recycle() }
+            }
+        } catch (_: RuntimeException) { null }
+        previewCost = SystemClock.elapsedRealtime() - start
+        val result = if (pixels == null) null else withContext(Dispatchers.Default) {
+            PreviewGrid.analyse(pixels)
+        }
+        if (epoch != previewEpoch || !canSamplePreview()) return
+        previewError = when {
+            result == null -> "lecture viseur indisponible"
+            SystemClock.elapsedRealtime() - start > 450 -> "lecture viseur tardive"
+            else -> null
+        }
+        if (result == null || previewError != null) {
+            if (!trackingFace) clearFrame("viseur sans résultat")
+            return
+        }
+        // Deliberately bypass onScene: the fallback cannot drive HDR or photo settings.
+        onAnalysis(result)
+    }
+
     override fun onAnalysis(observation: Observation) {
         analysisCount++
         analysisAt = SystemClock.elapsedRealtime()
@@ -323,7 +377,15 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
     private fun labGuide(): DirectorReading {
         val now = SystemClock.elapsedRealtime()
         val info = engine.current
-        val stream = gridStatus(info?.analysisBound, info?.config?.mode?.let { it.isStill && it.vendorExtension == null } == true,
+        val stream = if (info != null && !info.analysisBound && info.config.mode in CameraEngine.HDR_MODES) {
+            val state = previewError ?: when {
+                !prefs.getBoolean("director", true) -> "désactivée"
+                analysisCount == 0 -> "en attente"
+                now - analysisAt > 950 -> "en pause"
+                else -> "active"
+            }
+            "grille viseur $state ($analysisCount résultats · lecture ${previewCost} ms)"
+        } else gridStatus(info?.analysisBound, info?.config?.mode?.let { it.isStill && it.vendorExtension == null } == true,
             analysisCount, now - analysisAt)
         val gate = when {
             !prefs.getBoolean("director", true) -> "désactivé"
@@ -788,7 +850,7 @@ class CameraActivity : ComponentActivity(), CameraEngine.Callbacks, SensorEventL
                 i.videoQuality?.let { appendLine("Video $it, stabilised") }
             }
             lastDecision?.let { appendLine("Scene ${it.scene} · EV100 ${it.ev100?.let { e -> String.format(Locale.US, "%.1f", e) } ?: "?"} · HDR strength ${String.format(Locale.US, "%.2f", it.hdrStrength)}") }
-            lastStats?.let { appendLine(String.format(Locale.US, "Preview range %.1f stops · clipped %.1f%%", it.rangeStops, it.clippedFraction * 100)) }
+            if (engine.current?.analysisBound == true) lastStats?.let { appendLine(String.format(Locale.US, "Preview range %.1f stops · clipped %.1f%%", it.rangeStops, it.clippedFraction * 100)) }
             appendLine()
             for (r in session.report()) {
                 appendLine("${r.mode} — ${r.attempts} shots, ${r.failures} failed")

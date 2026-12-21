@@ -1,3 +1,9 @@
+# 0.5.4 · Director fallback when ImageAnalysis is unbound
+
+Issue #10, PR #11. Keep the existing camera session and HDR pipeline. In Photo and Social, if CameraX dropped analysis, Director can sample the displayed preview while streaming, focused and idle. Reduce to 48×64 in memory, then run the existing framing logic off the UI thread without updating scene or capture settings. Display coordinates already include crop and mirroring. No preview images are stored or sent.
+
+Camera Lab shows the pre-settings result count and read time or a blocking reason. Sampling pauses under dialogs. The initial bitmap read is synchronous and can affect responsiveness. Device performance and OEM binding constraints remain unverified. Check rear Photo 1× 4:5 HDR Auto with one isolated coloured box for three seconds, then inspect Director before settings. See PR for build and test evidence.
+
 # 0.5.3 · Director diagnostics at Settings entry
 
 Issue #10 and PR #11 on `astra/director-live-framing`. Check the PR for test evidence. No merge.

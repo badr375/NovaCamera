@@ -11,8 +11,8 @@ android {
         applicationId 'dev.novacamera.app'
         minSdk 31
         targetSdk 36
-        versionCode 9
-        versionName '0.5.3'
+        versionCode 10
+        versionName '0.5.4'
     }
     // Shared, deliberately public DEBUG key so successive CI builds install as updates on the
     // test phone. It is not a release key and must never sign a distributed build.
